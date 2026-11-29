@@ -41,8 +41,8 @@ omni-guard-aocds/
 ├── package.json               root scripts: setup, dev, ui, agent, scan, build, desktop:*
 ├── backend/
 │   ├── Cargo.toml, config.json
-│   ├── src/                   RUST agent (a hidden random port): monitors, firewall, files, API
-│   └── scan/                  PYTHON service (a hidden random port): sign-in, lookups, hidden-data decoding, AI
+│   ├── src/                   RUST agent (fixed port 48731, next free if taken): monitors, firewall, files, API
+│   └── scan/                  PYTHON service (fixed port 48731, next free if taken): sign-in, lookups, hidden-data decoding, AI
 │       └── models/            int8 script classifier (script_clf_int8.npz)
 ├── frontend/                  React + Vite dashboard
 │   ├── vite.config.js         dev server, proxies, starts agent + scan in dev
@@ -113,7 +113,7 @@ Data on disk (`data_dir`, default `C:\ProgramData\SocMonitor`): `logs/*.txt`, `a
 
 | File | Job | Talks to |
 |---|---|---|
-| `server.py` | FastAPI app on the hidden scan port. Routes: `/health`, `/status`, `/enroll`, `/login`, `/users*`, `/logs`; includes the routers of the other modules. CORS limited to the dev dashboard. An empty 404 for any caller without the secret header. | `accounts.py`, routers |
+| `server.py` | FastAPI app on the scan port (48732 by default). Routes: `/health`, `/status`, `/enroll`, `/login`, `/users*`, `/logs`; includes the routers of the other modules. CORS limited to the dev dashboard. An empty 404 for any caller without the secret header. | `accounts.py`, routers |
 | `accounts.py` | Accounts and sign-in: password hashing (scrypt), lockout after failures, sessions, add/remove users, change password, the `scan.txt` log in the agent's log folder. | `server.py` |
 | `intel.py` | `.env` handling (keys are read and written here), VirusTotal hash lookup, NVD lookup (`cpeName`), the verdict logic, endpoints `/intel/analyze` (used by the agent for downloads), `/intel/software`, `/intel/hash`, `/intel/status`, `/intel/config`. NVD text is returned exactly as published. | the internet; called by `downloads.rs`, `software.rs`, `CheckServices.jsx`, `KeysForm.jsx` |
 | `filescan.py` | `/filescan/analyze`: takes the Rust findings and adds the parts Python is good at: decodes data hidden in image pixels (LSB), reads script text (and base64 inside it), peeks into zip/Office/jar files with limits, reads PDF JavaScript, VirusTotal hash lookup, and the AI second opinion. Returns merged findings plus the hidden data to show. | `aimodel.py`, `intel.py`; called by `filescan.rs` |

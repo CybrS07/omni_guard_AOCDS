@@ -72,6 +72,11 @@ impl Store {
         Store { dir, items: Mutex::new(items), last: Mutex::new(String::new()), error: Mutex::new(String::new()), seen: Mutex::new(seen), refresh: AtomicBool::new(false) }
     }
 
+    /// A copy of every task (for linking a risky file to the tasks that start it).
+    pub fn all(&self) -> Vec<Task> {
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// What the dashboard shows: all tasks, counts and the time of the last fetch.
     pub fn view(&self) -> Value {
         let items = self.items.lock().unwrap_or_else(|e| e.into_inner()).clone();

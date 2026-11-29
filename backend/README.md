@@ -33,7 +33,7 @@ The agent never needs Python to run: if the Python service is down, download che
 
 ```
 npm run agent        # = cd backend && cargo run
-npm run scan         # = uv run uvicorn server:app --a hidden random port (in backend/scan)
+npm run scan         # = uv run uvicorn server:app -- port 48732 by default (in backend/scan)
 cd backend && cargo test       # Rust unit tests
 ```
 

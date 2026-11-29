@@ -20,6 +20,7 @@ const WHO = {
   'script-host': { color: 'yellow', text: 'script / tool' },
   unverified: { color: 'red', text: 'unverified' },
   ours: { color: 'blue', text: 'Omni Guard' },
+  user: { color: 'blue', text: 'you (Regedit)' },
   unknown: { color: 'gray', text: 'not named' },
 }
 

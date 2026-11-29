@@ -72,34 +72,36 @@ const portBusy = (port) =>
     s.once('error', () => resolve(false))
   })
 
-// ---------------------------------------------------------------- hidden ports
-// No well-known ports: two random ports are chosen once and kept in ports.json (next to api-token.txt).
+// ---------------------------------------------------------------- fixed ports
+// Two fixed ports (48731 agent, 48732 scan) kept in ports.json next to api-token.txt. If another program already uses one,
+// the next free port is taken and saved, so the agent, the scan service and this window always agree.
 
-/** Ask for a random free port on 127.0.0.1. */
-function randomFreePort(avoid = []) {
-  return new Promise((resolve) => {
-    const tryOne = () => {
-      const port = 20000 + Math.floor(Math.random() * 40000)
-      if (avoid.includes(port)) return tryOne()
-      const s = net.createServer()
-      s.once('error', tryOne)
-      s.listen(port, '127.0.0.1', () => s.close(() => resolve(port)))
-    }
-    tryOne()
+const DEFAULT_PORTS = { agent: 48731, scan: 48732 } // fixed, rarely used numbers; moved only when another program already uses them
+/** Is OUR service already answering on this port? (/api/health -> {"ok":true}) */
+const isOurs = (port) => new Promise((resolve) => {
+  const req = require('node:http').get({ host: '127.0.0.1', port, path: '/api/health', timeout: 1500 }, (r) => {
+    let b = ''; r.on('data', (d) => { b += d }); r.on('end', () => resolve(r.statusCode === 200 && b.includes('"ok"')))
   })
+  req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false) })
+})
+const isFree = (port) => new Promise((resolve) => {
+  const s = net.createServer(); s.once('error', () => resolve(false)); s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)))
+})
+/** Keep the wanted port if it is free or already ours, otherwise the next free one after the default (then a random one). */
+async function pickPort(want, avoid = []) {
+  const usable = async (p) => !avoid.includes(p) && ((await isFree(p)) || (await isOurs(p)))
+  if (await usable(want)) return want
+  for (let p = DEFAULT_PORTS.agent; p < DEFAULT_PORTS.agent + 100; p++) if (await usable(p)) return p
+  for (;;) { const p = 20000 + Math.floor(Math.random() * 40000); if (!avoid.includes(p) && await isFree(p)) return p }
 }
 
-/** Read ports.json from the data folder, or make it. */
+/** Read ports.json from the data folder, check both ports, save the result. */
 async function loadPorts(dataDir) {
   const file = path.join(dataDir, 'ports.json')
-  try {
-    const p = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (p.agent && p.scan) return p
-  } catch {
-    // not there yet
-  }
-  const agent = await randomFreePort()
-  const scan = await randomFreePort([agent])
+  let saved = {}
+  try { saved = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { /* first start */ }
+  const agent = await pickPort(saved.agent || DEFAULT_PORTS.agent)
+  const scan = await pickPort(saved.scan || DEFAULT_PORTS.scan, [agent])
   fs.mkdirSync(dataDir, { recursive: true })
   fs.writeFileSync(file, JSON.stringify({ agent, scan }))
   return { agent, scan }

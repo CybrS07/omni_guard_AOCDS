@@ -165,7 +165,7 @@ def freeze(git_folder: Path | None) -> None:
         "--hidden-import", "ai_common",
         "--hidden-import", "netshield",
         "--hidden-import", "deepnets",
-        "--hidden-import", "hashdb", "--hidden-import", "admin",
+        "--hidden-import", "hashdb", "--hidden-import", "admin", "--hidden-import", "winaccount",
         "--hidden-import", "flowwatch",
         "--hidden-import", "psutil",
         "--hidden-import", "sentinel",

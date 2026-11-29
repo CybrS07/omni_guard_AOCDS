@@ -1687,6 +1687,37 @@ impl Store {
 
     // ---------------------------------------------------------- changing the registry
 
+    /// A copy of every scanned entry (for linking a risky file to the entries that start it).
+    pub fn all_entries(&self) -> Vec<Entry> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Delete entries the person chose because they start a risky file (threat.rs checked the link).
+    /// One restore point is taken first for all of them. Only locations the guard manages can be changed.
+    pub fn remove_linked(&self, list: &[Entry]) -> Vec<(String, Result<String, String>)> {
+        let ok: Vec<&Entry> = list.iter().filter(|e| Self::key_allowed(&e.key)).collect();
+        let mut out: Vec<(String, Result<String, String>)> = list.iter().filter(|e| !Self::key_allowed(&e.key)).map(|e| (e.name.clone(), Err("This registry location is not managed by the guard.".to_string()))).collect();
+        if ok.is_empty() {
+            return out;
+        }
+        let _g = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = ok.iter().map(|e| e.key.clone()).collect();
+        if let Err(e) = self.take_point("before-delete", "before removing everything linked to a risky file", &keys) {
+            out.extend(ok.iter().map(|x| (x.name.clone(), Err(format!("no restore point, nothing changed: {e}")))));
+            return out;
+        }
+        self.mark_own(20);
+        for e in ok {
+            let r = match e.kind.as_str() {
+                "autorun" => self.be.delete_value(&e.key, &e.name),
+                "ifeo" => self.be.delete_value(&e.key, "Debugger"),
+                _ => self.be.delete_key(&e.key),
+            };
+            out.push((e.name.clone(), r.map(|_| format!("Deleted {} ({})", e.name, e.kind))));
+        }
+        out
+    }
+
     /// Find a scanned entry by its ID and return a copy of it.
     fn entry(&self, id: &str) -> Option<Entry> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.id == id).cloned()

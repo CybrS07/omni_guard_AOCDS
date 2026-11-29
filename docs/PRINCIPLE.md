@@ -23,7 +23,7 @@ It is meant for learning, for small offices and for home users. It is not a repl
 |---|---|
 | **Defence in depth** | No single check decides. A file gets YARA rules, MD5 / SHA-256 fingerprints, a local known-bad list, the digital signature, a VirusTotal lookup and an AI classifier. The clues are combined into one verdict. |
 | **Offline first** | YARA, hashes, signatures, the AI model and the registry checks all work without internet. VirusTotal and NVD are extra opinions, and only a hash is ever sent, never the file. |
-| **Least exposure** | The agent and the scan service listen only on 127.0.0.1, on random ports, and answer with an empty 404 to anything that lacks the secret header. The dashboard is the only caller. |
+| **Least exposure** | The agent and the scan service listen only on 127.0.0.1, on fixed ports (48731 agent, 48732 scan; the next free port is taken if another program uses one), and answer with an empty 404 to anything that lacks the secret header. The dashboard is the only caller. |
 | **Isolate, then judge** | A new download is moved to a holding area before anything runs it. It is released only when the verdict is clean, or when the person decides. |
 | **Detect change, name the cause** | File integrity and the registry are compared with a trusted baseline. For startup keys the Windows audit log names the program that made the change. |
 | **Accountability** | Everyone who signs in has equal rights, and the log records the name against each action, so tampering can be traced. |
@@ -35,12 +35,12 @@ It is meant for learning, for small offices and for home users. It is not a repl
 ```
  Dashboard (React)  <--- one local web server (Vite in development, Electron in the packaged app)
         |   |
-        |   +--> Scan service (Python, hidden port): accounts, YARA, AI model, VirusTotal/NVD, PDF reader, Git sync, registry judge
-        +------> Agent (Rust, hidden port, runs as administrator): system data, firewall, downloads, file integrity,
+        |   +--> Scan service (Python, port 48732): accounts, YARA, AI model, VirusTotal/NVD, PDF reader, Git sync, registry judge
+        +------> Agent (Rust, port 48731, runs as administrator): system data, firewall, downloads, file integrity,
                  registry guard + whole-registry monitor, program updates, logs and alerts
 ```
 
-* **Start-up.** The desktop app starts the agent and the scan service on two random ports and a shared secret. If a
+* **Start-up.** The desktop app starts the agent and the scan service on two fixed ports (moved to the next free ones if taken) and a shared secret. If a
   service stops, the window shows its last log lines.
 * **Sign-in.** Password only. The first account is created at first start. Every account has the same rights.
 * **Scanning a file.** The agent reads the file type from its first bytes (not its name), then asks the scan service:

@@ -29,6 +29,7 @@ mod settings;
 mod software;
 mod state;
 mod system;
+mod threat;
 mod util;
 mod watchers;
 

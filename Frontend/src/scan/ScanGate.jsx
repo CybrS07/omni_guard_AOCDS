@@ -141,7 +141,8 @@ function AccountForm({ title, text, path, button, onDone }) {
     setMsg('')
     try {
       const r = await scanApi(path, { method: 'POST', body: f })
-      if (r.ok) onDone(r.session)
+      if (r.ok && isSetup && r.windows?.message) { setMsg(r.message); setTimeout(() => onDone(r.session), 3500) } // show what happened to the Windows account first
+      else if (r.ok) onDone(r.session)
       else setMsg(r.message)
     } catch (ex) {
       setMsg(ex instanceof ScanError ? ex.message : 'Could not complete this. Try again.')

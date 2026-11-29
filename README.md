@@ -5,6 +5,9 @@
 > after the window is closed, and shows a Windows notification for each new alert. The app never decides and acts alone beyond
 > holding a risky download in place and restoring/isolating items it reports. Every guard (registry, schedules, integrity, AI Shield,
 > software check) starts automatically with the agent; each can be stopped in Settings (AI Shield only suggests actions, you press Run). Memory / fileless-malware analysis is parked for FYP 2 in `fyp2/`.
+>
+> **Ports:** the agent uses 48731 and the scan service 48732 (saved in `ports.json`). If another program already uses one, the next free port is taken and saved.
+> **Accounts:** registering in the dashboard also makes a Windows account (Active Directory when the PC is in a domain with the AD module, otherwise a local account) in the group `OmniGuardAdmins`, which is a member of Administrators. Only accounts made by Omni Guard are ever changed or removed.
 
 
 Two layers, one direction of data:
@@ -233,3 +236,11 @@ Read `LICENSE`. (This is a project license, not legal advice; ask a lawyer if yo
 
 ## Trainable agents and datasets
 Three extra networks (registry, file header, traffic window) ship as UNTRAINED `.h5` files and stay idle until you train them: see `TRAINING_DATA.md`. Datasets and the CVE fetch script live in `datasets/` (not packed into the exe).
+
+
+## Remove everything linked to a risky file (v16)
+On the Scan page (malicious / suspicious file) and the Downloads page (malware / suspicious item) the detail row shows **Linked to this file**:
+the startup entries, Windows services, scheduled tasks and running programs that start that file (`backend/src/threat.rs`).
+Tick what you want and press **Remove all linked**: programs are stopped, services and tasks removed, registry entries deleted after one restore point
+(undo on the Registry page). Nothing is removed without that press, and files inside the Windows folder are never offered.
+API: `POST /api/threat/links`, `POST /api/threat/remove`.

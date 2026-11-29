@@ -7,8 +7,8 @@ use std::path::PathBuf;
 pub struct Config {
     /// API port. The API only ever binds to 127.0.0.1.
     pub port: u16,
-    /// true (default): the agent and the Python service use random ports that are chosen once and kept in
-    /// <data_dir>/ports.json, so a scanner looking at the usual ports finds nothing. false: use `port` and `intel_url`.
+    /// true (default): the agent and the Python service use the fixed ports 48731 / 48732 kept in <data_dir>/ports.json;
+    /// a port another program already uses is replaced by the next free one. false: use `port` and `intel_url`.
     pub random_ports: bool,
     /// Where txt logs and the API token live.
     pub data_dir: String,
@@ -133,7 +133,7 @@ impl Config {
     }
 }
 
-// ------------------------------------------------------------------ hidden (random) ports
+// ------------------------------------------------------------------ fixed ports with a fallback
 
 /// The two ports kept in <data_dir>/ports.json.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
@@ -142,13 +142,41 @@ pub struct Ports {
     pub scan: u16,
 }
 
+/// Fixed default ports: high registered-range numbers that no common program uses. The search for a free one starts here.
+pub const DEFAULT_AGENT_PORT: u16 = 48731;
+pub const DEFAULT_SCAN_PORT: u16 = 48732;
+const PORT_SEARCH: u16 = 100;
+
 /// Is this port free on the loopback address right now?
 fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// Pick a random free port between 20000 and 60000 that is not in `avoid`.
-fn random_free_port(avoid: &[u16]) -> u16 {
+/// Is our own service already answering on this port? (GET /api/health -> {"ok":true}; both programs have it.)
+fn is_ours(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(800)) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(1500)));
+    if s.write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    buf.starts_with("HTTP/1") && buf.contains(" 200") && buf.contains("\"ok\"")
+}
+
+/// Keep `want` if it is free (or already our own service); otherwise take the next free port after the default.
+fn pick_port(want: u16, avoid: &[u16]) -> u16 {
+    let usable = |p: u16| !avoid.contains(&p) && (port_free(p) || is_ours(p));
+    if usable(want) {
+        return want;
+    }
+    for p in DEFAULT_AGENT_PORT..DEFAULT_AGENT_PORT + PORT_SEARCH {
+        if usable(p) {
+            return p;
+        }
+    }
     use rand::Rng;
     let mut rng = rand::thread_rng();
     loop {
@@ -165,8 +193,9 @@ pub fn ports_file(data_dir: &str) -> PathBuf {
 }
 
 impl Config {
-    /// Fill in `port` and `intel_url` with the hidden ports.
-    /// Order: environment (SOC_PORT, SOC_SCAN_PORT) > ports.json > new random ports (saved to ports.json).
+    /// Fill in `port` and `intel_url` with the fixed ports.
+    /// Order: environment (SOC_PORT, SOC_SCAN_PORT, set by the launcher which already checked them) > ports.json > the defaults.
+    /// A saved or default port that another program is using is replaced by the next free one and saved to ports.json.
     pub fn use_hidden_ports(&mut self) {
         if !self.random_ports {
             return;
@@ -176,8 +205,8 @@ impl Config {
         let env_port = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u16>().ok());
         let agent = env_port("SOC_PORT").or(saved.map(|p| p.agent));
         let scan = env_port("SOC_SCAN_PORT").or(saved.map(|p| p.scan));
-        let agent = agent.unwrap_or_else(|| random_free_port(&[]));
-        let scan = scan.unwrap_or_else(|| random_free_port(&[agent]));
+        let agent = if env_port("SOC_PORT").is_some() { agent.unwrap() } else { pick_port(agent.unwrap_or(DEFAULT_AGENT_PORT), &[]) };
+        let scan = if env_port("SOC_SCAN_PORT").is_some() { scan.unwrap() } else { pick_port(scan.unwrap_or(DEFAULT_SCAN_PORT), &[agent]) };
         let ports = Ports { agent, scan };
         // keep the file in step with what is used now, so the dashboard launcher finds the same numbers
         let _ = std::fs::create_dir_all(&self.data_dir);
@@ -186,5 +215,28 @@ impl Config {
         }
         self.port = agent;
         self.intel_url = format!("http://127.0.0.1:{scan}");
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn busy_port_moves_to_next_free() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(); // another program using a port
+        let busy = held.local_addr().unwrap().port();
+        let got = pick_port(busy, &[]);
+        assert_ne!(got, busy);
+        assert!(port_free(got));
+    }
+
+    #[test]
+    fn free_port_is_kept() {
+        let p = {
+            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(pick_port(p, &[]), p);
     }
 }

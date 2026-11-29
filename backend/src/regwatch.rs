@@ -204,7 +204,7 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
     let mut changes: Vec<(Change, RawEvent)> = Vec::new();
     for ev in events {
         let key = object_to_key(&ev.object);
-        let (pv, po) = judge_process(reg, &ev.process);
+        let (pv, po) = if is_regedit(&ev.process) { ("user".to_string(), String::new()) } else { judge_process(reg, &ev.process) };
         let ours = reg.own_active() && matches!(ev.process.rsplit('\\').next().unwrap_or("").to_lowercase().as_str(), "reg.exe" | "powershell.exe" | "soc-agent.exe" | "soc-agent");
         let change = Change {
             at: if ev.time.is_empty() { now_iso() } else { ev.time.clone() },
@@ -225,6 +225,7 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
     if changes.is_empty() {
         return;
     }
+    pair_renames(&mut changes);
 
     // Read the registry again once, so we can see what each change left behind.
     let entries = reg.scan_entries();
@@ -239,7 +240,6 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
         }
         // the entry this change touched (same key and same value name)
         let entry = entries.iter().find(|e| e.key.eq_ignore_ascii_case(&c.key) && (e.name.eq_ignore_ascii_case(&c.value) || matches!(e.kind.as_str(), "ifeo" | "activesetup")));
-        let unverified = c.process_verdict == "unverified";
         let bad_result = entry.map(|e| e.verdict == "malware").unwrap_or(false);
         let odd_result = entry.map(|e| matches!(e.verdict.as_str(), "unknown" | "orphan")).unwrap_or(false);
 
@@ -249,7 +249,7 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
         let who = if c.process.is_empty() { "an unknown program".to_string() } else { c.process.clone() };
         let what = format!("{} {} in {}", c.op, if c.value.is_empty() { "a value" } else { &c.value }, c.key);
 
-        if c.op != "deleted" && (bad_result || (unverified && odd_result)) {
+        if c.op != "deleted" && (bad_result || (third_party_level(&c.process_verdict).is_some() && odd_result)) {
             // A program with no known owner left a startup entry that belongs to nothing.
             let can_undo = reg.auto_revert() && (Store::key_allowed(&c.key) || is_winlogon_like(&c.key));
             let mut done = String::new();
@@ -275,19 +275,59 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
             if c.action == "undone" {
                 reg.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-        } else if unverified && entry.is_some() {
+        } else if let Some(level) = third_party_level(&c.process_verdict) {
+            // Anyone except you (Regedit) and this app who changes, deletes or renames a watched value is reported at once.
+            let title = match c.op.as_str() {
+                "deleted" => "Another program DELETED a registry value",
+                "created" => "Another program ADDED a registry value",
+                "renamed" => "Another program RENAMED a registry value",
+                _ => "Another program CHANGED a registry value",
+            };
             c.action = "alerted".into();
-            st.alert("registry", "medium", "An unverified program changed a startup entry", format!("{who} {what}. New data: {}", short(&c.new)), None, &format!("regchg:{}:{}", c.key, c.value), 600);
-            st.log("access", "WARN", format!("REGISTRY_CHANGE {what} by {who} [unverified] -> alerted"));
-        } else if unverified && c.op == "deleted" {
-            c.action = "alerted".into();
-            st.alert("registry", "low", "An unverified program removed a startup entry", format!("{who} {what}"), None, &format!("regchg:{}:{}", c.key, c.value), 3600);
-            st.log("access", "WARN", format!("REGISTRY_CHANGE {what} by {who} [unverified] -> alerted"));
+            st.alert("registry", level, title.to_string(), format!("{who} {what}. Old: {}. New: {}", short(&c.old), short(&c.new)), None, &format!("regchg:{}:{}:{}", c.key, c.value, c.op), 60);
+            st.log("access", if level == "high" { "ALERT" } else { "WARN" }, format!("REGISTRY_CHANGE {what} by {who} [{}] -> alerted", c.process_verdict));
         } else {
-            c.action = "allowed".into();
+            c.action = "allowed".into(); // you in Regedit, or Windows itself
             st.log("access", "INFO", format!("REGISTRY_CHANGE {what} by {who} [{}] -> allowed", c.process_verdict));
         }
         reg.push_change(c);
+    }
+}
+
+
+/// Regedit is how the user edits the registry by hand: that is allowed.
+fn is_regedit(process: &str) -> bool {
+    process.rsplit('\\').next().unwrap_or("").eq_ignore_ascii_case("regedit.exe")
+}
+
+/// None = the user, this app or Windows itself (allowed). Otherwise the alert level: unknown programs and script hosts are
+/// "high", installed or signed programs are "medium".
+fn third_party_level(verdict: &str) -> Option<&'static str> {
+    match verdict {
+        "user" | "ours" | "official" => None,
+        "unverified" | "script-host" => Some("high"),
+        _ => Some("medium"),
+    }
+}
+
+/// A rename is a value deleted and a value created by the same program in the same key with the same data. Join them into one "renamed".
+fn pair_renames(list: &mut Vec<(Change, RawEvent)>) {
+    let mut i = 0;
+    while i < list.len() {
+        if list[i].0.op == "deleted" && !list[i].0.old.is_empty() {
+            let (key, pid, old) = (list[i].0.key.clone(), list[i].0.pid.clone(), list[i].0.old.clone());
+            if let Some(j) = list.iter().position(|(c, _)| c.op == "created" && c.key == key && c.pid == pid && c.new == old && c.value != list[i].0.value) {
+                let newname = list[j].0.value.clone();
+                list[i].0.value = format!("{} -> {}", list[i].0.value, newname);
+                list[i].0.op = "renamed".into();
+                list[i].0.new = old;
+                list.remove(j);
+                if j < i {
+                    i -= 1;
+                }
+            }
+        }
+        i += 1;
     }
 }
 
@@ -357,5 +397,36 @@ fn watch_loop(st: Arc<AppState>) {
         let mut fresh = fresh;
         fresh.sort_by_key(|e| e.record_id);
         handle(&st, fresh);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(op: &str, value: &str, old: &str, new: &str) -> (Change, RawEvent) {
+        let c = Change { at: String::new(), key: "HKLM\\X".into(), value: value.into(), old: old.into(), new: new.into(), op: op.into(), process: "p.exe".into(), pid: "7".into(), process_verdict: "unverified".into(), process_owner: String::new(), action: String::new(), reasons: vec![] };
+        (c, RawEvent::default())
+    }
+
+    #[test]
+    fn who_gets_an_alert() {
+        assert_eq!(third_party_level("unverified"), Some("high"));
+        assert_eq!(third_party_level("script-host"), Some("high"));
+        assert_eq!(third_party_level("signed"), Some("medium"));
+        for ok in ["user", "ours", "official"] {
+            assert_eq!(third_party_level(ok), None);
+        }
+        assert!(is_regedit("C:\\Windows\\regedit.exe"));
+        assert!(!is_regedit("C:\\x\\reg.exe"));
+    }
+
+    #[test]
+    fn delete_plus_create_is_a_rename() {
+        let mut l = vec![ch("deleted", "Old", "C:\\a.exe", ""), ch("created", "New", "", "C:\\a.exe"), ch("set", "Other", "1", "2")];
+        pair_renames(&mut l);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].0.op, "renamed");
+        assert_eq!(l[0].0.value, "Old -> New");
     }
 }

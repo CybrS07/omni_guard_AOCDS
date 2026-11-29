@@ -21,6 +21,8 @@ from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import winaccount
+
 BACKEND = Path(__file__).resolve().parents[1]          # .../backend  (this file lives in backend/scan)
 
 # User list and the like. SOC_SCAN_DATA moves it (the installed app points it at a writable per-user folder).
@@ -140,7 +142,9 @@ def _create(username: str, password: str, role: str) -> dict:
     db["users"][name] = {"role": role, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                          "password": {"salt": salt.hex(), "hash": _hash(password, salt)}}
     _save(db)
-    return _result(True, "created", f"User {name} added")
+    win = winaccount.create(name, password)   # a real Windows / Active Directory account in the admin-equal group
+    log.info("WINACCOUNT | user=%s ok=%s where=%s %s", name, win["ok"], win["where"], win["message"])
+    return _result(True, "created", f"User {name} added. {win['message']}".strip(), windows=win)
 
 
 def enroll(username: str, password: str) -> dict:
@@ -151,7 +155,7 @@ def enroll(username: str, password: str) -> dict:
     if r["ok"]:
         name = username.strip().lower()
         log.info("SETUP | first account=%s", name)
-        r["message"] = f"Welcome {name}!"
+        r["message"] = f"Welcome {name}! {r.get('windows', {}).get('message', '')}".strip()
         r["session"] = _session(name, "member")
     return r
 
@@ -250,6 +254,7 @@ def change_password(token: str, username: str, new_password: str, current_passwo
     salt = secrets.token_bytes(16)
     user["password"] = {"salt": salt.hex(), "hash": _hash(new_password, salt)}
     _save(db)
+    winaccount.set_password(target, new_password)   # keep the Windows account in step (only if Omni Guard made it)
     log.info("PASSWORD | by=%s user=%s", s["user"], target)
     return _result(True, "ok", f"Password updated for {target}")
 
@@ -267,6 +272,7 @@ def delete_user(token: str, username: str) -> dict | None:
         return _result(False, "forbidden", "You cannot delete your own account")
     del db["users"][target]
     _save(db)
+    winaccount.remove(target)   # only an account that Omni Guard made is removed
     for t in [t for t, v in _tokens.items() if v["user"] == target]:
         del _tokens[t]
     _fails.pop(target, None)

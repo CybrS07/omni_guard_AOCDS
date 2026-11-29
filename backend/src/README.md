@@ -67,3 +67,7 @@ Lookup order: `$SOC_CONFIG`, `./config.json`, `config.json` next to the exe, def
 
 ## Test
 `cargo test` (22 tests: zip-bomb detection, file-type sniffing, folder filters, isolation, DNS parsing, file-name guessing, traffic-watch judging...).
+
+
+### regwatch.rs: who may change the registry
+You (Regedit), this app and Windows itself are allowed. Any other program that changes, adds, deletes or renames a watched value raises an alert at once (high for unknown programs and script tools, medium for installed or signed programs). A delete plus an add of the same data by one program in one poll is reported as one rename. Limits: only the startup and logon keys are audited, and deleting a whole key is not named.

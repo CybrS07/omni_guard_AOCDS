@@ -17,12 +17,15 @@ import Settings from './pages/Settings.jsx'
 import System from './pages/System.jsx'
 import ThemeToggle from './theme/ThemeToggle.jsx'
 
-// FYP 1 scope: firewall, downloads, port watch (plus the pages that show them). Registry, AI Shield and System pages stay reachable by address but are not in the menu.
+// Every page is in the menu again: Registry, AI Shield and System are back next to the FYP 1 pages (firewall, downloads, port watch).
 const NAV = [
   { to: '/dashboard', label: 'Dashboard', icon: 'layout' },
   { to: '/firewall', label: 'Firewall', icon: 'shield' },
   { to: '/downloads', label: 'Downloads', icon: 'download' },
   { to: '/scan', label: 'Scan', icon: 'folder' },
+  { to: '/registry', label: 'Registry', icon: 'database' },
+  { to: '/ai-shield', label: 'AI Shield', icon: 'cpu' },
+  { to: '/system', label: 'System', icon: 'activity' },
   { to: '/ports', label: 'Port watch', icon: 'server' },
   { to: '/logs', label: 'Logs', icon: 'fileText' },
   { to: '/settings', label: 'Settings', icon: 'server' },

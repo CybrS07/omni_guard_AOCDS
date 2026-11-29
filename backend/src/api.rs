@@ -83,6 +83,8 @@ pub fn router(st: Shared) -> Router {
         .route("/api/apps/update", post(apps_update))
         .route("/api/software", get(software_list))
         .route("/api/software/rescan", post(software_rescan))
+        .route("/api/threat/links", post(threat_links))
+        .route("/api/threat/remove", post(threat_remove))
         .route("/api/registry", get(registry_view))
         .route("/api/registry/setup", post(registry_setup))
         .route("/api/registry/rescan", post(registry_rescan))
@@ -1025,4 +1027,30 @@ async fn registry_isolated(State(st): State<Shared>, Json(b): Json<IsolatedBody>
     let s = st.clone();
     let msg = blocking(move || s.registry.decide_isolated(&b.id, b.allow)).await?.map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(json!({ "ok": true, "message": msg })))
+}
+
+// ------------------------------------------------------------------ one risky file -> everything linked to it
+#[derive(Deserialize)]
+struct ThreatBody {
+    path: String,
+    #[serde(default)]
+    entries: Vec<String>,
+    #[serde(default)]
+    tasks: Vec<String>,
+    #[serde(default)]
+    pids: Vec<u32>,
+}
+
+/// Registry entries (startup, services), scheduled tasks and running programs that start this file.
+async fn threat_links(State(st): State<Shared>, Json(b): Json<ThreatBody>) -> ApiResult {
+    let s = st.clone();
+    let v = blocking(move || crate::threat::links(&s, &b.path)).await?;
+    Ok(Json(v))
+}
+
+/// Remove the items the person ticked, all at once.
+async fn threat_remove(State(st): State<Shared>, Json(b): Json<ThreatBody>) -> ApiResult {
+    let s = st.clone();
+    let v = blocking(move || crate::threat::remove(&s, &b.path, &b.entries, &b.tasks, &b.pids)).await?;
+    Ok(Json(v))
 }

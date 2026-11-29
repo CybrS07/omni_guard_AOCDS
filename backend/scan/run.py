@@ -30,6 +30,19 @@ import uvicorn  # noqa: E402
 
 from server import app  # noqa: E402
 
+def scan_port() -> int:
+    """SOC_SCAN_PORT (set by the launcher) > scan port in ports.json (written by the agent) > the fixed default 48732."""
+    if os.environ.get("SOC_SCAN_PORT", "").isdigit():
+        return int(os.environ["SOC_SCAN_PORT"])
+    import json
+    folder = os.environ.get("SOC_DATA_DIR") or os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "SocMonitor")
+    try:
+        with open(os.path.join(folder, "ports.json"), encoding="utf8") as f:
+            return int(json.load(f)["scan"])
+    except (OSError, ValueError, KeyError):
+        return 48732
+
+
 if __name__ == "__main__":
     admin.require_admin()
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("SOC_SCAN_PORT", "8000")), log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=scan_port(), log_level="warning")

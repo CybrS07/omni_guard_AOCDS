@@ -9,6 +9,7 @@ import { clock } from '../format.js'
 import { copyText } from '../export.js'
 import HiddenScripts from '../components/HiddenScripts.jsx'
 import { MetadataTable } from '../components/ContentReport.jsx'
+import LinkedThreat from '../components/LinkedThreat.jsx'
 import SourceGroups from '../components/SourceGroups.jsx'
 import SoftwarePanel from '../components/SoftwarePanel.jsx'
 
@@ -351,6 +352,7 @@ function Detail({ r }) {
       </table>
 
       {r.hidden.length > 0 && <HiddenScripts hidden={r.hidden} />}
+      {['malicious', 'suspicious'].includes(String(r.verdict).toLowerCase()) && <LinkedThreat path={r.path} />}
       <MetadataTable metadata={r.metadata} />
       {r.pe_ai && <div className="hint">AI structure score {r.pe_ai.probability.toFixed(2)} ({r.pe_ai.label}) · strongest signals: {r.pe_ai.reasons.join('; ')}</div>}
       {r.note && <div className="hint">{r.note}</div>}
