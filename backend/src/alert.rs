@@ -5,6 +5,7 @@
 use crate::util::powershell;
 
 /// `Some(true)` = Yes / allow, `Some(false)` = No / remove, `None` = no dialog could be shown.
+#[allow(dead_code)] // the Downloads table replaced the popup; kept for other callers
 pub fn ask_yes_no(title: &str, text: &str) -> Option<bool> {
     if !cfg!(windows) {
         return None;

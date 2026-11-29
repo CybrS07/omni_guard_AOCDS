@@ -740,6 +740,47 @@ pub struct Saved {
     pub interval_mins: u32,
     /// put back changes that an unverified program made to a startup key
     pub auto_revert: bool,
+    /// entries the guard was >= 96 % sure about, isolated and now waiting for the user
+    pub isolated: Vec<Isolated>,
+}
+
+/// A registry entry that was taken out of the registry because the guard was at least 96 % sure it is malware.
+/// Everything needed to put it back exactly as it was is kept here.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Isolated {
+    pub id: String,
+    pub kind: String,
+    pub key: String,
+    pub name: String,
+    /// the value as it was (what "Allow" writes back)
+    pub command: String,
+    pub reason: String,
+    pub confidence: f64,
+    pub at: String,
+    /// awaiting_user | allowed | removed
+    pub status: String,
+    pub group: String,
+}
+
+/// At or above this confidence a registry entry is isolated and the user decides.
+pub const ISOLATE_AT: f64 = 0.96;
+
+/// How sure the guard is that this entry is malware. Only hard evidence counts:
+/// a Windows sign-in value changed away from Windows' own value = 0.99,
+/// a startup entry that runs a hidden / encoded script command with no software owning it = 0.97.
+/// Everything else the guard only "wonders about" stays below the line and is listed for the user.
+pub fn reg_confidence(e: &Entry) -> f64 {
+    if e.verdict != "malware" {
+        return 0.0;
+    }
+    if e.kind == "winlogon" {
+        return 0.99;
+    }
+    if e.reasons.iter().any(|r| r.contains("hidden or encoded script command")) {
+        return 0.97;
+    }
+    0.80
 }
 
 impl Default for Saved {
@@ -756,6 +797,7 @@ impl Default for Saved {
             first_seen: BTreeMap::new(),
             interval_mins: DEFAULT_INTERVAL_MINS,
             auto_revert: true,
+            isolated: vec![],
         }
     }
 }
@@ -1728,6 +1770,87 @@ impl Store {
         Ok(format!("{} was reset to the Windows default.", e.name))
     }
 
+    /// Isolates every entry the guard is >= 96 % sure about: backs it up, takes a restore point, removes it from the
+    /// registry and waits for the user. Called after each scan, with no lock held.
+    pub fn isolate_pending(&self, st: Option<&AppState>) -> usize {
+        if !self.initialized() {
+            return 0; // the guard is only active after the first-run setup
+        }
+        let todo: Vec<Entry> = {
+            let s = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+            let list = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            list.iter()
+                .filter(|e| reg_confidence(e) >= ISOLATE_AT && (e.kind == "winlogon" || (e.kind == "autorun" && Self::key_allowed(&e.key))))
+                .filter(|e| !s.trusted_ids.contains(&e.id) && !s.isolated.iter().any(|i| i.id == e.id && i.status == "awaiting_user"))
+                .cloned()
+                .collect()
+        };
+        let mut n = 0;
+        for e in todo {
+            let _g = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            if self.take_point("before-isolate", &format!("before isolating {} ({})", e.name, e.kind), &[e.key.clone()]).is_err() {
+                continue; // no restore point, no change
+            }
+            self.mark_own(20);
+            let done = if e.kind == "winlogon" {
+                let default = if e.name.eq_ignore_ascii_case("Shell") { "explorer.exe".to_string() } else { format!("{}\\system32\\userinit.exe,", windir_of(&*self.be)) };
+                self.be.set_value(&e.key, &e.name, "REG_SZ", &default)
+            } else {
+                self.be.delete_value(&e.key, &e.name)
+            };
+            if let Err(err) = done {
+                if let Some(st) = st {
+                    st.log("access", "WARN", format!("REGISTRY_ISOLATE_FAILED {}: {err}", e.name));
+                }
+                continue;
+            }
+            let rec = Isolated {
+                id: e.id.clone(), kind: e.kind.clone(), key: e.key.clone(), name: e.name.clone(), command: e.command.clone(),
+                reason: e.reasons.first().cloned().unwrap_or_default(), confidence: reg_confidence(&e), at: now_iso(),
+                status: "awaiting_user".into(), group: if e.group.is_empty() { "No owner".into() } else { e.group.clone() },
+            };
+            {
+                let mut s = self.saved.lock().unwrap_or_else(|x| x.into_inner());
+                s.isolated.retain(|i| i.id != rec.id);
+                s.isolated.push(rec.clone());
+                self.save(&s);
+            }
+            n += 1;
+            if let Some(st) = st {
+                st.log("access", "ALERT", format!("REGISTRY_ISOLATED {} {} confidence={:.0}%", e.kind, e.name, rec.confidence * 100.0));
+                let waiting = self.saved.lock().unwrap_or_else(|x| x.into_inner()).isolated.iter().filter(|i| i.status == "awaiting_user" && i.group == rec.group).count();
+                st.alert(
+                    "registry", "high",
+                    format!("{}: {waiting} registry entr{} isolated and waiting for you", rec.group, if waiting == 1 { "y" } else { "ies" }),
+                    format!("{:.0}% sure: {} Open Registry to allow (put it back) or remove.", rec.confidence * 100.0, rec.reason),
+                    None, &format!("reg-src:{}", rec.group), 600,
+                );
+            }
+        }
+        n
+    }
+
+    /// The user's answer for one isolated entry: allow = write the saved value back and trust it, remove = keep it gone.
+    pub fn decide_isolated(&self, id: &str, allow: bool) -> Result<String, String> {
+        let rec = self.saved.lock().unwrap_or_else(|e| e.into_inner()).isolated.iter().find(|i| i.id == id && i.status == "awaiting_user").cloned().ok_or("this entry is not waiting for a decision")?;
+        if allow {
+            let _g = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            self.mark_own(20);
+            self.be.set_value(&rec.key, &rec.name, "REG_SZ", &rec.command)?; // restored as plain text (REG_SZ)
+        }
+        let mut s = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = s.isolated.iter_mut().find(|i| i.id == id) {
+            i.status = if allow { "allowed" } else { "removed" }.into();
+        }
+        if allow && !s.trusted_ids.iter().any(|x| x == id) {
+            s.trusted_ids.push(id.to_string());
+        }
+        self.save(&s);
+        drop(s);
+        self.rescan.store(true, Ordering::SeqCst);
+        Ok(if allow { format!("{} was put back and marked as trusted.", rec.name) } else { format!("{} stays removed. A restore point was taken before it was isolated.", rec.name) })
+    }
+
     /// Mark or unmark an entry as trusted and save the change.
     pub fn set_trusted(&self, id: &str, on: bool) {
         let mut s = self.saved.lock().unwrap_or_else(|e| e.into_inner());
@@ -1842,6 +1965,7 @@ impl Store {
             "known_software": s.known_software,
             "counts": counts,
             "entries": entries,
+            "isolated": s.isolated.iter().filter(|i| i.status == "awaiting_user").collect::<Vec<_>>(),
             "points": self.points(),
             "map": build_map(&entries),
             "changes": self.changes(),
@@ -1884,6 +2008,7 @@ fn guard_loop(st: Arc<AppState>) {
             waited = 0;
             let entries = st.registry.scan_entries();
             let (ok, review) = st.registry.after_scan(Some(&*st), &entries);
+            st.registry.isolate_pending(Some(&*st));
             st.log("access", "INFO", format!("REGISTRY_SCAN {} entries, {ok} verified, {review} to review", entries.len()));
             crate::settings::beat("registry");
         }

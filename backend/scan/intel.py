@@ -300,24 +300,42 @@ def analyze(f: FileIn):
     k = keys()
     notes = []
     vt = vt_lookup(sha, k["vt"])
-    if not vt["configured"]:
-        notes.append("VirusTotal key not set: malware check skipped (add VT_API_KEY to the .env file).")
+    import hashdb
+    local = hashdb.local_match(sha)  # offline list first, a missing VirusTotal key never skips it
+    if local:
+        notes.append(f"On the local malware list: {local}.")
+    elif not vt["configured"]:
+        notes.append("VirusTotal key not set: checked only the local malware list (no match). Add VT_API_KEY for a full check.")
     if vt["error"]:
         notes.append(vt["error"])
 
     cves = []
-    if vt["malicious"] < MALWARE_AT:  # no point asking about patches for a confirmed trojan
+    if vt["malicious"] < MALWARE_AT and not local:  # no point asking about patches for a confirmed trojan
         cves, note = vuln_lookup(f.product, f.company, f.version, k["nvd"])
         if note:
             notes.append(note)
 
+    try:  # the trained CVE agent: how likely is each CVE to be used in real attacks (a second opinion next to CISA's KEV list)
+        import deepnets
+        probs = deepnets.cve_scores([{"summary": c["summary"], "vendor": f.company, "product": f.product, "score": c["score"]} for c in cves])
+        for c, p in zip(cves, probs or []):
+            c["exploit_likelihood"] = p
+    except Exception:  # noqa: BLE001 (a missing model must never stop the check)
+        pass
     verdict, summary = decide(f.signed, vt, cves)
+    import kev
+    exploited = kev.lookup(f.product, f.company) if f.product else []  # offline: CISA's list of vulnerabilities attackers really use
+    if exploited:
+        notes.append(f"CISA lists {len(exploited)} actively exploited vulnerabilit{'y' if len(exploited) == 1 else 'ies'} for this product (newest {exploited[0]['cveID']}). "
+                     "The list has no version numbers: make sure this program is fully updated.")
+    if local:  # the offline list wins, whatever VirusTotal said or could not say
+        verdict, summary = "malware", f"This file's hash is on the local malware list: {local}."
     result = {
         "verdict": verdict, "summary": summary, "vt": vt, "cves": cves[:10], "cve_count": len(cves),
         "max_score": cves[0]["score"] if cves else 0,
         "patch_available": any(c["patch_available"] for c in cves),
         "fixed_in": next((c["fixed_in"] for c in cves if c["fixed_in"]), ""),
-        "notes": notes, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cached": False,
+        "kev": exploited, "notes": notes, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cached": False,
     }
     if not vt["error"]:
         _cache_put(ck, result)
@@ -368,26 +386,54 @@ class HashIn(BaseModel):
 
 @router.post("/hash")
 def hash_check(h: HashIn):
-    """Look one hash up (nothing is uploaded): the local known-bad list first, then VirusTotal."""
-    import fileid
+    """Look one hash up (nothing is uploaded). Order: local malware list -> free online registry (MD5 / SHA-1) -> VirusTotal if a key exists.
+    A missing VirusTotal key never hides a local or registry hit."""
+    import hashdb
     k = keys()
     sha = h.sha256.lower()
-    kind = fileid.hash_kind(sha)
-    local = fileid.load_known_bad().get(sha, "")
-    notes = []
-    vt = vt_lookup(sha, k["vt"])
+    kind = "md5" if len(sha) == 32 else "sha256"
+    notes: list[str] = []
+    local = hashdb.local_match(sha)  # layer 1, offline
+    reg = {"checked": False, "malware": False, "error": ""}
+    if not local and len(sha) <= 40:
+        reg = hashdb.cymru(sha)  # layer 2, no key
+    vt = vt_lookup(sha, k["vt"])  # layer 3, optional
     if local:
-        notes.insert(0, f"On the local malware list: {local}.")
+        notes.append(f"On the local malware list ({hashdb.stats()['hashes']} hashes): {local}.")
+    if reg["malware"]:
+        notes.append("Found in the Team Cymru Malware Hash Registry (30+ antivirus databases).")
+    elif reg["error"]:
+        notes.append(reg["error"][0].upper() + reg["error"][1:] + ".")
     if not vt["configured"]:
-        notes.append("VirusTotal key not set: add VT_API_KEY to the .env file (or paste it in Settings).")
+        notes.append("VirusTotal is off (no key), the answer comes from the local list" + (" and the free registry." if reg["checked"] else "."))
     if vt["error"]:
         notes.append(vt["error"])
     if vt["configured"] and not vt["error"] and not vt["known"]:
-        notes.append("No record found: VirusTotal has never seen this file.")
-    status = "malware" if local else "unknown"
-    if vt["known"] and not local:
+        notes.append("VirusTotal has never seen this file.")
+    status = "malware" if (local or reg["malware"]) else "unknown"
+    if vt["known"] and status != "malware":
         status = "malware" if vt["malicious"] >= MALWARE_AT else "suspicious" if vt["malicious"] + vt["suspicious"] > 0 else "clean"
-    return {"sha256": sha, "kind": kind, "local_match": local, "status": status, "vt": vt, "notes": notes, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if status == "unknown":
+        notes.append("Not found on any list that could be asked. That is NOT proof that the file is safe.")
+    return {"sha256": sha, "kind": kind, "local_match": local, "registry": reg, "status": status, "vt": vt, "notes": notes, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+
+class HashUpdateIn(BaseModel):
+    auth_key: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_-]*$")
+
+
+@router.get("/hashes")
+def hashes_status():
+    """How many known-bad hashes are loaded."""
+    import hashdb
+    return hashdb.stats()
+
+
+@router.post("/hashes/update")
+def hashes_update(b: HashUpdateIn):
+    """Download fresh malware hash lists (needs a free abuse.ch Auth-Key)."""
+    import hashdb
+    return hashdb.update(b.auth_key or None)
 
 
 # ---------------------------------------------------------------- settings (API keys -> .env)

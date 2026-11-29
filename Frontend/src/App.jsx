@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
-import { usePoll } from './api.js'
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { useKeepScroll, usePoll } from './api.js'
 import { BootScreen } from './components/Loader.jsx'
 import { ToastProvider } from './components/Feedback.jsx'
+import Logo from './components/Logo.jsx'
 import Icon from './components/Icon.jsx'
 import AIShield from './pages/AIShield.jsx'
 import Dashboard from './pages/Dashboard.jsx'
@@ -16,22 +17,22 @@ import Settings from './pages/Settings.jsx'
 import System from './pages/System.jsx'
 import ThemeToggle from './theme/ThemeToggle.jsx'
 
+// FYP 1 scope: firewall, downloads, port watch (plus the pages that show them). Registry, AI Shield and System pages stay reachable by address but are not in the menu.
 const NAV = [
   { to: '/dashboard', label: 'Dashboard', icon: 'layout' },
   { to: '/firewall', label: 'Firewall', icon: 'shield' },
   { to: '/downloads', label: 'Downloads', icon: 'download' },
   { to: '/scan', label: 'Scan', icon: 'folder' },
-  { to: '/registry', label: 'Registry', icon: 'database' },
-  { to: '/ai-shield', label: 'AI Shield', icon: 'shield' },
   { to: '/ports', label: 'Port watch', icon: 'server' },
   { to: '/logs', label: 'Logs', icon: 'fileText' },
-  { to: '/system', label: 'System', icon: 'box' },
   { to: '/settings', label: 'Settings', icon: 'server' },
 ]
 
 export default function App() {
   const [minShown, setMinShown] = useState(false)
   const { data: status, error, reload } = usePoll('/status', 0)
+  const { pathname } = useLocation()
+  useKeepScroll(pathname)  // live updates never throw the page back to the top
 
   // keep the boot animation up for a moment so it doesn't flash
   useEffect(() => {
@@ -53,7 +54,7 @@ export default function App() {
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
-            <div className="brand-mark"><Icon name="shield" size={22} /></div>
+            <div className="brand-mark"><Logo size={46} weight={3.4} /></div>
             <div><b>Omni Guard AOCDS</b><span>AOCDS endpoint security</span></div>
           </div>
           <nav className="nav">

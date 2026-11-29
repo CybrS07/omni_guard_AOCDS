@@ -53,8 +53,9 @@ export default function PortWatch() {
 
   if (error && !data) return <div className="empty">{error.message}</div>
   if (!data) return <div className="empty"><Bars /></div>
-  const alerts = data.flows.filter((f) => f.state === 'alert')
-  const warnings = data.flows.filter((f) => f.state === 'warning')
+  const byAge = (a, b) => (a.since - b.since) || String(a.key).localeCompare(String(b.key))  // fixed order: rows never swap places between updates
+  const alerts = data.flows.filter((f) => f.state === 'alert').sort(byAge)
+  const warnings = data.flows.filter((f) => f.state === 'warning').sort(byAge)
   return (
     <>
       <div className="page-head">

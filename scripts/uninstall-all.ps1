@@ -81,6 +81,7 @@ foreach ($key in $registryKeys) { Remove-Item $key -Recurse -Force }
 # a start-with-Windows entry, if one was ever added
 foreach ($hive in @('HKLM:', 'HKCU:')) {
   $run = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+  schtasks.exe /Delete /TN OmniGuardAOCDS /F 2>&1 | Out-Null
   foreach ($value in @('Omni Guard AOCDS', 'SocMonitor', 'OmniGuard')) { Remove-ItemProperty -Path $run -Name $value }
 }
 

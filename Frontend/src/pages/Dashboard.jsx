@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { usePoll } from '../api.js'
 import { fmtBps, fmtBytes, fmtUptime, timeAgo } from '../format.js'
@@ -12,15 +13,18 @@ export default function Dashboard({ status }) {
   const { data, error } = usePoll('/metrics?points=120', 1000)
   const { data: alertData } = usePoll('/alerts', 4000)
 
-  if (!data) {
+  const good = useRef(null)  // the last complete answer: a single empty sample must not collapse the page (that threw the scroll to the top)
+  if (data?.snapshot?.timestamp) good.current = data
+  const shown = good.current || data
+  if (!shown) {
     return (
       <div className="empty">
         {error ? error.message : <Bars />}
       </div>
     )
   }
-  const s = data.snapshot
-  const h = data.history
+  const s = shown.snapshot
+  const h = shown.history
   const waiting = !s.timestamp
   if (waiting) return <div className="empty"><Bars /> <div>Collecting first samples…</div></div>
 

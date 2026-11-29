@@ -23,6 +23,8 @@ import accounts  # audit log
 import aimodel  # the script classifier
 import ai_common  # shared model helpers
 import cmdguard  # judges terminal commands
+import deepnets  # the three .h5 networks (registry, file header, traffic window)
+import flowwatch  # surge / scan / exfiltration watcher with advice
 import netshield  # worm / scanner detector (graph neural network)
 import pemodel  # PE malware model (weights in HDF5)
 import sentinel  # registry judge (Random Forest + XGBoost)
@@ -96,6 +98,8 @@ def api_status():
         "netshield": netshield.status(),  # worm detector
         "command_guard": cmdguard.status(),  # command judge
         "pe_model": pemodel.status(pe_dir),  # PE malware model
+        "deep": deepnets.status(),  # the three .h5 networks: untrained (idle) or trained (active)
+        "flow_last": flowwatch.last(),  # the newest traffic-window reading
         "script_model": {"file": aimodel.model_file().name, "source": "synced" if aimodel.model_file() == aimodel.SYNCED_MODEL else "shipped", "report": train},  # script classifier
         "training_reports": ai_common.read_manifest(),  # training reports of the ONNX models
         "last_netshield": _last["netshield"],  # newest worm reading
@@ -129,7 +133,13 @@ def api_sentinel(b: SentinelIn):
     for it, r in zip(items, res):  # pair every entry with its verdict
         if r["label"] == "malicious":  # keep the bad ones
             store.add_finding("sentinel", "high" if r["prob"] >= 0.85 else "medium", it["key"], "malicious", r["prob"], {"data": it["data"][:300], **r})
-    return {"available": True, "results": [{"key": i["key"], **r} for i, r in zip(items, res)]}
+    deep = deepnets.reg_verdicts(items)  # the registry network, only when you have trained it
+    if deep:
+        for it, r, d in zip(items, res, deep):  # shown next to the trees' verdict; it can only add a warning, never clear one
+            r["deep"] = d
+            if d["label"] == "malicious" and r["label"] != "malicious":
+                store.add_finding("sentinel", "medium", it["key"], "malicious", d["prob"], {"data": it["data"][:300], "source": "reg_net", **d})
+    return {"available": True, "deep_active": deep is not None, "results": [{"key": i["key"], **r} for i, r in zip(items, res)]}
 
 
 @router.post("/netshield")
@@ -140,7 +150,66 @@ def api_netshield(b: NetIn):
     if res["verdict"] != "ok":  # keep the bad readings
         who = "; ".join(n["name"] for n in res["nodes"][:3]) or "traffic graph"  # the programs involved
         res["finding_id"] = store.add_finding("netshield", _sev(res["verdict"]), who, res["verdict"], res["score"], {"reasons": res["reasons"], "nodes": res["nodes"], "graph": res["graph"]})
+    try:  # traffic-window watcher: surge of incoming traffic, scans, silent upload
+        fl = flowwatch.analyze([c.model_dump() for c in b.connections])
+        res["flow"] = fl
+        res["deep"] = deepnets.status()["flow_net"]["state"]
+        res["actions"] = (res.get("actions") or []) + fl["actions"]  # block_ip proposals go through the same response engine
+        if fl["verdict"] != "ok":
+            fid = store.add_finding("flow", "high" if fl["verdict"] == "surge" else "medium", fl["verdict"], fl["verdict"], 1.0, {"reading": fl["reading"], "rules": fl["rules"], "model": fl["model"], "advice": fl["advice"]})
+            fl["finding_id"] = fid
+    except Exception as e:  # never let this watcher break the worm check
+        res["flow"] = {"verdict": "ok", "error": str(e), "advice": [], "actions": []}
     return res
+
+
+@router.get("/deep/status")
+def api_deep_status():
+    """The three .h5 networks: file, parameters, trained or not, report, how many feedback samples are waiting."""
+    st = deepnets.status()
+    for k in st:
+        st[k]["feedback_samples"] = deepnets.feedback_count(k)
+    return st
+
+
+@router.post("/deep/reload")
+def api_deep_reload():
+    """Read the .h5 files again (after you trained or fine-tuned): the agents switch from idle to active without a restart."""
+    deepnets.reload()
+    return deepnets.status()
+
+
+class FeedbackIn(BaseModel):  # one decision of the user, used later to fine-tune
+    model: str  # reg_net | header_net | flow_net
+    label: int  # 0 = fine, 1 = bad (flow_net: class number 0..3)
+    key: str = ""  # reg_net: registry key
+    value: str = ""  # reg_net: value name
+    data: str = Field(default="", max_length=6000)  # reg_net: value data
+    path: str = ""  # header_net: a file that still exists on this PC
+    window: dict = Field(default_factory=dict)  # flow_net: a reading from /api/ai/status flow_last.reading
+
+
+@router.post("/deep/feedback")
+def api_deep_feedback(b: FeedbackIn):
+    """Remember a decision (its numbers, not the text or the file). `python train_deep.py <model> --finetune` adjusts the weights with them."""
+    if b.model not in deepnets.SPECS:
+        return {"ok": False, "error": "unknown model"}
+    if b.model == "reg_net":
+        x = deepnets.reg_features(b.key, b.value, b.data)
+    elif b.model == "header_net":
+        from pathlib import Path as _P
+        p = _P(b.path)
+        if not p.is_file():
+            return {"ok": False, "error": "file not found"}
+        size = p.stat().st_size
+        with open(p, "rb") as fh:  # first and last 2 KB, the same shape the scanner uses
+            head = fh.read(2048)
+            fh.seek(max(2048, size - 2048))
+            data = head + fh.read() if size > 2048 else head
+        x = deepnets.header_features(data, size)
+    else:
+        x = deepnets.flow_features(b.window)
+    return {"ok": True, "samples": deepnets.feedback_add(b.model, x, b.label)}
 
 
 @router.post("/benchmark")

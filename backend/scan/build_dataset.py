@@ -203,4 +203,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import admin
+
+    admin.require_admin()
     main()

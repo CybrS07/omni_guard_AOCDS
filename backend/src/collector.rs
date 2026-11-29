@@ -580,9 +580,9 @@ fn analyse_connections(st: &AppState, conns: &[RawConn], pid_name: &HashMap<u32,
             );
         }
     }
-    remote_ips.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(b.count.cmp(&a.count)));
+    remote_ips.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(b.count.cmp(&a.count)).then(a.ip.cmp(&b.ip))); // ip as the last key: equal counts must not swap places every second
     remote_ips.truncate(40);
-    established.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(a.process.cmp(&b.process)));
+    established.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(a.process.cmp(&b.process)).then(a.remote.cmp(&b.remote)).then(a.local.cmp(&b.local)));
     established.truncate(200);
     listening.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(a.local.cmp(&b.local)));
     listening.truncate(100);

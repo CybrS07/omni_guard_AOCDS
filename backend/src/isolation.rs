@@ -1,8 +1,9 @@
-//! The isolation folder ("quarantine") for downloads.
-//! A held file is moved to <data_dir>/isolation/<id>/<name>.held so nobody can double-click it, and on Windows Everyone is denied "execute".
-//! NOTHING is left behind in Downloads: an extra note file there was picked up as a new download again and again,
-//! and it made folders and browsers reload. Afterwards the file is either released (gets its normal name back) or destroyed.
+//! Isolation ("quarantine") of a file that waits for the user's decision.
+//! A held file stays in the SAME folder under the name <name>.held: nobody can double-click it, it has no program extension, and on Windows
+//! Everyone is denied "execute". No note file is written (an extra note was once picked up as a new download again and again).
+//! Afterwards the file is either released (gets its normal name back) or destroyed. The download watcher skips *.held files.
 //! This is quarantine, not a virtual machine: the file never runs while it is held.
+//! (Files held by older versions sit in <data_dir>/isolation/<id>/ and are released or destroyed the same way.)
 
 use crate::util::run; // runs a command and gives back its output
 use std::fs; // file operations
@@ -31,13 +32,15 @@ pub fn clean_leftovers(dir: &Path) -> usize {
     n
 }
 
-/// Moves `src` into its own isolation folder and returns the new (held) path.
-pub fn isolate(root: &Path, id: &str, src: &Path) -> Result<PathBuf, String> {
-    let dir = root.join(id); // one folder per download
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create isolation folder: {e}"))?; // make sure it exists
+/// Holds `src` where it is: renames it to <name>.held in the same folder and denies execute. Returns the held path.
+/// (`root` and `id` only keep the old signature; `id` makes the name unique if a .held file already exists.)
+pub fn isolate(_root: &Path, id: &str, src: &Path) -> Result<PathBuf, String> {
     let name = src.file_name().ok_or("file has no name")?.to_string_lossy().into_owned(); // the original file name
-    let held = dir.join(format!("{name}.held")); // the held file cannot be opened by double-click
-    move_file(src, &held)?; // move it away from Downloads
+    let mut held = src.with_file_name(format!("{name}.held")); // the held file cannot be opened by double-click
+    if held.exists() {
+        held = src.with_file_name(format!("{name}.{id}.held")); // a different file with the same name is already held
+    }
+    move_file(src, &held)?; // same folder: a plain rename
     set_execute_denied(&held, true); // on Windows: nobody may execute it
     Ok(held)
 }
@@ -54,7 +57,7 @@ pub fn release(held: &Path, original: &Path) -> Result<PathBuf, String> {
         n += 1;
     }
     move_file(held, &dest)?; // back to the normal place and name
-    remove_hold_dir(held); // remove the empty isolation folder
+    remove_old_hold_dir(held); // files held by older versions: remove their empty folder
     Ok(dest)
 }
 
@@ -64,14 +67,17 @@ pub fn destroy(held: &Path) -> Result<(), String> {
     if held.exists() {
         fs::remove_file(held).map_err(|e| format!("cannot delete: {e}"))?; // delete the file
     }
-    remove_hold_dir(held); // delete the empty folder
+    remove_old_hold_dir(held); // files held by older versions: remove their empty folder
     Ok(())
 }
 
-/// Removes the isolation folder if it is empty (does nothing if something is still inside).
-fn remove_hold_dir(held: &Path) {
+/// Older versions moved held files to <data_dir>/isolation/<id>/. Remove that folder when it is empty. A folder that is not named
+/// "isolation"'s child (for example the user's own Downloads folder) is never touched.
+fn remove_old_hold_dir(held: &Path) {
     if let Some(dir) = held.parent() {
-        let _ = fs::remove_dir(dir); // only succeeds when empty, which is what we want
+        if dir.parent().and_then(|p| p.file_name()).map(|n| n == "isolation").unwrap_or(false) {
+            let _ = fs::remove_dir(dir); // only succeeds when empty
+        }
     }
 }
 
@@ -129,13 +135,14 @@ mod tests {
         let file = downloads.join("favicon.png");
         fs::write(&file, b"png bytes").unwrap();
         let held = isolate(&root, "abc", &file).unwrap();
-        assert!(!file.exists(), "the file left Downloads");
-        assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0, "no note file is left in Downloads");
+        assert!(!file.exists(), "the file no longer has its normal name");
+        assert_eq!(held.parent(), Some(downloads.as_path()), "it is held at the same location");
+        assert_eq!(fs::read_dir(&downloads).unwrap().count(), 1, "only the held file is there, no note file");
         assert!(held.to_string_lossy().ends_with(".held"));
         let back = release(&held, &file).unwrap();
         assert_eq!(back, file, "the normal name is back");
         assert_eq!(fs::read(&back).unwrap(), b"png bytes");
-        assert!(!root.join("abc").exists(), "the isolation folder is gone");
+        assert!(downloads.exists(), "the user's folder is never removed");
         let _ = fs::remove_dir_all(&base);
     }
 

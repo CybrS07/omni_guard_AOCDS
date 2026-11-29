@@ -1,0 +1,5 @@
+# only for TRAINING the .h5 agents on your PC (train_deep.py). The installed app does not need any of this.
+torch>=2.2            # CUDA build for NVIDIA: https://pytorch.org/get-started/locally/
+pandas>=2.0
+scikit-learn>=1.4
+# optional: integrated / any DirectX 12 GPU on Windows (Intel, AMD): pip install torch-directml

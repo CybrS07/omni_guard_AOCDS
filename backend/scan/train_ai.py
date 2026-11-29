@@ -531,4 +531,7 @@ def main():
 
 
 if __name__ == "__main__":
+    import admin
+
+    admin.require_admin()
     sys.exit(main())

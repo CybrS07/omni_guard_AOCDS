@@ -4,6 +4,7 @@
 //   1. installs the dashboard's npm packages if they are missing
 //   2. installs the Python packages (uv sync)
 //   3. trains the script classifier if backend/scan/models/script_clf_int8.npz does not exist yet
+//   3b. trains the three .h5 agents in the BACKGROUND when they are missing (public data, your GPU if you have one)
 //   4. checks that every YARA rule compiles
 //   5. checks that the Rust tool (cargo) is there
 //   6. starts the dashboard dev server, which then starts the Rust agent and the Python scan service
@@ -83,6 +84,31 @@ const model = path.join(scanDir, 'models', 'script_clf_int8.npz')
 if (!fs.existsSync(model)) {
   say('training the script classifier (first start only, about 30 seconds) ...')
   if (!run('uv', ['run', 'python', 'train_ai.py'], scanDir)) fail('Training the model failed. See the messages above.')
+}
+
+// 3b) the three .h5 agents (registry, file header, traffic). No dummy files are shipped: when a trained file is missing,
+//     the public data is downloaded and the agent is trained here, in the background. The app starts at once; each agent
+//     switches on by itself when its file is ready. Progress: AI Shield page, and backend/data/logs/train.txt.
+//     `npm run dev -- --no-train` skips this.
+const trainer = path.join(root, 'datasets', 'train_all.py')
+if (fs.existsSync(trainer) && !process.argv.includes('--no-train')) {
+  const uvRun = ['run', '--project', 'backend/scan', '--directory', 'backend/scan']
+  const trained = spawnSync('uv', [...uvRun, 'python', trainer, '--check'], { cwd: root, stdio: 'ignore', shell: isWin }).status === 0
+  if (trained) {
+    say('the three AI agents (.h5) are trained')
+  } else {
+    say('the three AI agents (.h5) are not trained yet: installing the training packages (first time only, a few minutes) ...')
+    if (run('uv', ['sync', '--project', 'backend/scan', '--extra', 'train'], root)) {
+      run('uv', [...uvRun, '--extra', 'train', 'python', 'ensure_cuda.py'], root)  // NVIDIA card: use the CUDA build of torch
+      fs.mkdirSync(path.join(root, 'backend', 'data', 'logs'), { recursive: true })
+      const log = fs.openSync(path.join(root, 'backend', 'data', 'logs', 'train.txt'), 'a')
+      const t = spawn('uv', [...uvRun, '--extra', 'train', 'python', trainer, '--auto'], { cwd: root, stdio: ['ignore', log, log], detached: true, shell: isWin })
+      t.unref()
+      say('training started in the background (log: backend/data/logs/train.txt). The app starts now; the agents switch on when finished.')
+    } else {
+      say('WARNING: could not install the training packages (internet?). The agents stay off. Run npm run dev again later.')
+    }
+  }
 }
 
 // 4) the scan service itself: imports everything the real service imports and checks the YARA rules (checked by a small script file, because one-line python commands break in Windows shells)

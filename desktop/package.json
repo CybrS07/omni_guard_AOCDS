@@ -23,7 +23,8 @@
     },
     "files": [
       "main.cjs",
-      "server.cjs"
+      "server.cjs",
+      "build/icon.png"
     ],
     "extraResources": [
       {
@@ -48,6 +49,7 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ],

@@ -94,7 +94,7 @@ function HashCheck({ copy }) {
   const tone = { malware: 'critical', suspicious: 'high', clean: 'ok', unknown: 'info' }
   return (
     <section aria-label="File hash check">
-      <h3 style={{ margin: '0 0 8px', fontSize: 14 }}>File hash &rarr; malware list + VirusTotal</h3>
+      <h3 style={{ margin: '0 0 8px', fontSize: 14 }}>File hash &rarr; local malware list + free registry + VirusTotal (optional)</h3>
       <div className="toolbar">
         <input className="input mono" style={{ flex: 1, minWidth: 260 }} placeholder="MD5 or SHA-256" aria-label="File hash" value={hash} onChange={(e) => setHash(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && check()} />
         <Button variant="primary" busy={busy} onClick={() => check()}>Check hash</Button>
@@ -108,11 +108,12 @@ function HashCheck({ copy }) {
       {res && (
         <div style={{ marginTop: 10, display: 'grid', gap: 8 }}>
           <div className="toolbar">
-            <span className={`pill ${tone[res.status] || 'info'}`}>{res.status === 'unknown' ? 'No record found' : res.status}</span>
+            <span className={`pill ${tone[res.status] || 'info'}`}>{res.status === 'unknown' ? 'Not on any list (not proof it is safe)' : res.status}</span>
             {vt?.known && <span className="hint">{vt.malicious} malicious · {vt.suspicious} suspicious · {vt.harmless} harmless · {vt.undetected} undetected{vt.threat ? ` · ${vt.threat}` : ''}</span>}
             {vt?.known && <a className="hint" href={vt.link} target="_blank" rel="noreferrer">open the VirusTotal report</a>}
             <Button size="sm" icon="fileText" onClick={() => copy(JSON.stringify(res, null, 2), 'Result')}>Copy result</Button>
           </div>
+          {res.registry?.malware && <span className="pill critical">Team Cymru registry: malware</span>}
           {res.notes?.map((n) => <div key={n} className="hint">{n}</div>)}
         </div>
       )}
@@ -181,6 +182,7 @@ function AppCheck({ copy }) {
             </div>
           )}
           {res.status === 'ok' && <div className="hint"><b>No record found</b> in the NVD for this application and version.</div>}
+          {res.registry?.malware && <span className="pill critical">Team Cymru registry: malware</span>}
           {res.notes?.map((n) => <div key={n} className="hint">{n}</div>)}
         </div>
       )}

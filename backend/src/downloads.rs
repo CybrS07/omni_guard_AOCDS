@@ -13,7 +13,7 @@ use crate::config::Config; // agent settings
 use crate::fileinfo::{self, FileInfo}; // name, version, hash and signature of a file
 use crate::state::AppState; // shared state (logs, alerts)
 use crate::util::now_iso; // current time as text
-use crate::{alert, intel_client, isolation}; // popup, Python client, quarantine
+use crate::{intel_client, isolation}; // Python client, quarantine
 use rand::{distributions::Alphanumeric, Rng}; // random ids
 use serde::{Deserialize, Serialize}; // saving the list as json
 use serde_json::Value; // json answers from Python
@@ -224,6 +224,9 @@ fn wanted(path: &Path, exts: &[String]) -> bool {
         return false; // a note file left by an older version is never a download
     }
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.ends_with(".held") {
+        return false; // a file this agent is holding for the user
+    }
     if name.is_empty() || SKIP_NAMES.contains(&name.as_str()) || name.starts_with("~$") {
         return false;
     }
@@ -249,10 +252,8 @@ pub fn spawn(st: Arc<AppState>) {
                 it.status = "awaiting_user".into(); // the check was interrupted
                 it.note = "The check was interrupted (agent restarted). The file stays where it is until you decide.".into();
                 st.downloads.put(it.clone());
-                prompt_async(st.clone(), it.id);
             }
-            "awaiting_user" => prompt_async(st.clone(), it.id),
-            _ => {}
+            _ => {} // waiting items are decided in the Downloads table, there is no popup
         }
     }
     thread::Builder::new().name("downloads".into()).spawn(move || watch_loop(st)).expect("spawn downloads watcher");
@@ -425,8 +426,54 @@ fn hold_for_user(st: &Arc<AppState>, mut item: Item, severity: &str, title: Stri
     }
     item.status = "awaiting_user".into();
     st.downloads.put(item.clone());
-    st.alert("downloads", severity, title, item.note.clone(), None, &format!("dl-{}", item.id), 1);
-    prompt_async(st.clone(), item.id);
+    // one alert per app / folder, not per file: "Acme: 4 file(s) isolated" (the cooldown keeps a burst of files quiet)
+    let source = item.verdict.as_ref().and_then(|v| v["source"].as_str()).map(String::from)
+        .unwrap_or_else(|| crate::filescan::source_of(Path::new(&item.original_path), &[]));
+    let waiting = st.downloads.list().iter().filter(|i| i.status == "awaiting_user" && i.verdict.as_ref().and_then(|v| v["source"].as_str()) == Some(source.as_str())).count().max(1);
+    let _ = title; // the per-file title is shown on the Downloads page; the alert names the source
+    st.alert(
+        "downloads", severity,
+        format!("{source}: {waiting} file(s) isolated and waiting for you"),
+        format!("{} Open Downloads or Scan to allow or remove.", item.note),
+        None, &format!("dl-src-{source}"), 600,
+    );
+}
+
+/// Isolates a file the folder scan is sure about (confidence >= 96 %) and lists it as "waiting for the user".
+/// Sets `isolated` / `item_id` on the result. If the file cannot be moved it stays where it is and is still reported.
+pub fn quarantine(st: &Arc<AppState>, r: &mut crate::filescan::FileResult) {
+    let id: String = rand::thread_rng().sample_iter(&Alphanumeric).take(10).map(char::from).collect();
+    let path = PathBuf::from(&r.path);
+    let info = fileinfo::extract(&path).unwrap_or_default();
+    let held = match isolation::isolate(&st.downloads.root, &id, &path) {
+        Ok(h) => h.to_string_lossy().into_owned(),
+        Err(e) => {
+            r.note = format!("{} Could not isolate: {e}", r.note);
+            return st.log("apps", "WARN", format!("QUARANTINE_FAILED {}: {e}", r.path));
+        }
+    };
+    st.downloads.ignore_path(path.clone());
+    let pct = (r.confidence * 100.0).round() as u32;
+    let summary = format!("{pct}% sure this is malware ({}). Isolated; waiting for your decision.", r.confidence_why);
+    let item = Item {
+        id: id.clone(),
+        name: r.name.clone(),
+        original_path: r.path.clone(),
+        held_path: held,
+        status: "awaiting_user".into(),
+        detected_at: now_iso(),
+        resolved_at: None,
+        info,
+        verdict: Some(serde_json::json!({
+            "verdict": "malware", "summary": summary, "confidence": r.confidence, "source": r.source,
+            "findings": r.findings, "from": "folder-scan",
+        })),
+        note: summary,
+    };
+    st.downloads.put(item);
+    r.isolated = true;
+    r.item_id = id;
+    st.log("apps", "ALERT", format!("QUARANTINE {} source={} confidence={pct}%", r.path, r.source));
 }
 
 /// A clean file: it stays where it is, or (if it was held first) gets its normal name back.
@@ -467,7 +514,7 @@ fn release_item(st: &AppState, item: &mut Item, status: &str) -> Result<(), Stri
 // ------------------------------------------------------------------ the user's decision
 
 /// Allow = the file gets its normal name back; otherwise it is deleted completely. Only works while it waits for a decision,
-/// so answering the popup and the dashboard at the same time cannot do both.
+/// so two clicks at the same time cannot do both.
 pub fn resolve(st: &AppState, id: &str, allow: bool, via: &str) -> Result<Item, String> {
     let mut item = st.downloads.get(id).ok_or("unknown download")?;
     if item.status != "awaiting_user" {
@@ -530,23 +577,6 @@ pub fn remove_entry(st: &AppState, id: &str) -> Result<String, String> {
     st.downloads.forget(id);
     st.log("apps", "WARN", format!("DOWNLOAD_ENTRY_REMOVED {} ({})", item.name, message));
     Ok(message)
-}
-
-/// Shows the Windows popup on its own thread (it waits for the user) and applies the answer.
-fn prompt_async(st: Arc<AppState>, id: String) {
-    thread::spawn(move || {
-        let Some(item) = st.downloads.get(&id) else { return };
-        let text = format!(
-            "Omni Guard AOCDS stopped a download.\n\nFile: {}\nFolder: {}\n\n{}\n\nThe file is isolated and cannot run.\n\nYES = Allow it (the file gets its normal name back)\nNO = Remove it completely",
-            item.name,
-            Path::new(&item.original_path).parent().map(|p| p.display().to_string()).unwrap_or_default(),
-            item.note
-        );
-        let title = if item.verdict_name() == "malware" { "Omni Guard AOCDS - MALWARE detected" } else { "Omni Guard AOCDS - security alert" };
-        if let Some(allow) = alert::ask_yes_no(title, &text) {
-            let _ = resolve(&st, &id, allow, "popup"); // fails harmlessly if the dashboard answered first
-        }
-    });
 }
 
 #[cfg(test)]

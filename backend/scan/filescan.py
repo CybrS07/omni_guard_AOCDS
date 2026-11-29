@@ -35,10 +35,12 @@ from pydantic import BaseModel, Field  # describes the request body
 import ai_common  # model folders
 import aimodel  # the script classifier
 import deobf  # removes obfuscation layers from scripts
-import fileid  # hashes, signature, known-bad list
+import fileid
+import hashdb  # hashes, signature, known-bad list
 import intel  # VirusTotal
 import pemodel  # PE malware model
 import stegometa  # metadata reader
+import deepnets  # the header network (.h5), idle until you train it
 import pdfjs  # extracts JavaScript from PDFs
 import yara_engine  # the YARA detector
 
@@ -106,7 +108,7 @@ RULES: list[tuple[str, str, str, str]] = [
 ]
 COMPILED = [(i, s, t, re.compile(r, re.I | re.S)) for i, s, t, r in RULES]  # compile every pattern once
 
-RULE_IDS = {r[0] for r in RULES} | {f"ai-{l}" for l in aimodel.LABELS} | {"ai-pe-malware", "stego-metadata"}  # ids that are deduplicated by id alone
+RULE_IDS = {r[0] for r in RULES} | {f"ai-{l}" for l in aimodel.LABELS} | {"ai-pe-malware", "stego-metadata", "ai-header-net"}  # ids that are deduplicated by id alone
 PE_EXT = {"exe", "dll", "sys", "scr", "ocx", "cpl", "drv", "msi"}  # extensions of Windows programs
 PE_AI_HIGH, PE_AI_MEDIUM = 0.90, 0.70  # PE model probabilities that make a finding "high" / "medium"
 SCRIPT_EXT = {"ps1", "psm1", "bat", "cmd", "vbs", "vbe", "js", "jse", "hta", "wsf", "sh", "bash", "py", "php", "pl", "rb"}  # script extensions
@@ -558,6 +560,39 @@ def _hint(ident: dict, vt, findings: list[dict]) -> str:
     return " · ".join(parts)
 
 
+ISOLATE_AT = 0.96  # at or above this confidence the agent isolates the file and waits for the user (agent: filescan.rs / downloads.rs)
+SURE_IDS = {"known-bad-hash", "registry-malware", "vt-malware"}  # a fingerprint match is as sure as it gets
+
+
+def confidence_of(findings: list[dict], pe_ai: Optional[dict] = None, deep: Optional[dict] = None) -> tuple[float, str]:
+    """How sure are we that this file is malware? (0..1, plain reason). Only EVIDENCE counts, never a guess:
+      0.99  the file's fingerprint is on a malware list (local list, Team Cymru registry, VirusTotal engines)
+      0.97  a CRITICAL YARA rule that needs several clues at once matched the file itself or a payload hidden in it
+      0.96  two different kinds of evidence agree (for example a high YARA rule AND the AI structure score >= 0.90)
+      below an AI score alone is a second opinion: it never reaches the isolation line by itself (capped at 0.90)
+    """
+    ids = {f["id"] for f in findings}
+    if ids & SURE_IDS:
+        return 0.99, "the file's fingerprint is on a malware list"
+    yara_crit = [f for f in findings if f["id"].startswith("yara-") and f["severity"] == "critical"]
+    yara_high = [f for f in findings if f["id"].startswith("yara-") and f["severity"] == "high"]
+    hard_other = [f for f in findings if f["severity"] == "critical" and not f["id"].startswith(("yara-", "ai-"))]
+    ai = max([(pe_ai or {}).get("probability", 0.0)] + [0.0])
+    if yara_crit:
+        return 0.97, "a critical YARA rule matched: " + yara_crit[0]["title"]
+    if yara_high and ai >= PE_AI_HIGH:
+        return 0.96, f"a high YARA rule ({yara_high[0]['title']}) and the AI structure score {ai:.2f} agree"
+    if yara_high and hard_other:
+        return 0.96, "a high YARA rule and a critical structural finding agree"
+    if hard_other:
+        return 0.90, "a critical structural finding (not confirmed by a second kind of evidence)"
+    if ai >= PE_AI_HIGH:
+        return min(ai, 0.90), "AI structure score alone (a second opinion, not enough to isolate)"
+    if yara_high:
+        return 0.80, "a high YARA rule"
+    return 0.0, ""
+
+
 @router.post("/analyze")
 def analyze(b: AnalyzeIn):
     """Checks one file. YARA first, then pixels, metadata, scripts, archives, PDF, the PE model, hashes and VirusTotal."""
@@ -597,6 +632,20 @@ def analyze(b: AnalyzeIn):
                     tags[k] = tags[k][:1500]
         except Exception as e:
             notes.append(f"metadata check skipped: {e}")
+
+    # 1c) the header network (only when you trained it): hidden code in the first or last 2 KB of any file
+    try:
+        if deepnets.ready("header_net"):
+            size = p.stat().st_size
+            with open(p, "rb") as fh:
+                head = fh.read(2048)
+                fh.seek(max(2048, size - 2048))
+                edges = head + fh.read() if size > 2048 else head
+            hv = deepnets.header_verdict(edges, size)
+            if hv and hv["label"] == "hidden_code":
+                findings.append(finding("ai-header-net", "high" if hv["prob"] >= 0.9 else "medium", "The start or end of the file looks like hidden code", f"The header network gives {round(hv['prob'] * 100)} % (script words, program signature or encoded text where a normal file has none)."))
+    except Exception as e:
+        notes.append(f"header network skipped: {e}")
 
     # 2) the file itself, if it is a script
     if (ext in SCRIPT_EXT or b.kind == "script") and b.size <= MAX_TEXT * 4:
@@ -680,9 +729,19 @@ def analyze(b: AnalyzeIn):
                 findings.append(finding("vt-suspicious", "medium", "VirusTotal: a few engines flag this file",
                                         f"{vt['malicious']} malicious, {vt['suspicious']} suspicious detections (often false positives)."))
         else:
-            notes.append("VirusTotal key not set (add VT_API_KEY to .env) - hash lookup skipped.")
+            notes.append("No VirusTotal key: checked YARA, the local malware list and the free online malware registry instead.")
+    md5 = (ident.get("hashes") or {}).get("md5", "")
+    if b.allow_vt and md5 and not ident.get("known_bad") and not (vt and vt.get("malicious", 0) >= intel.MALWARE_AT):
+        reg = hashdb.cymru(md5)  # free, no key, only the MD5 is sent
+        ident["registry"] = reg
+        if reg["malware"]:
+            findings.append(finding("registry-malware", "critical", "Known malware (Team Cymru malware registry)", "The file's MD5 is in the free Malware Hash Registry, which combines 30+ antivirus databases."))
+        elif reg["error"]:
+            notes.append(reg["error"].capitalize() + ".")
 
     ident["verdict_hint"] = _hint(ident, vt, findings)  # one sentence that says how the clues agree
     ys = yara_engine.status()  # how many rules were checked
     yara = {"ready": ys["ready"], "rules": ys["rules"], "file_matches": [m["rule"] for m in yara_hits], "hidden_matches": [f["id"][5:] for f in hidden_yara]}  # what the YARA step found
-    return {"findings": _dedupe(findings), "hidden": hidden[:12], "vt": vt, "ident": ident, "pe_ai": pe_ai, "metadata": meta, "yara": yara, "note": " ".join(dict.fromkeys(notes))}
+    final = _dedupe(findings)
+    conf, why = confidence_of(final, pe_ai)
+    return {"confidence": round(conf, 3), "confidence_why": why, "findings": final, "hidden": hidden[:12], "vt": vt, "ident": ident, "pe_ai": pe_ai, "metadata": meta, "yara": yara, "note": " ".join(dict.fromkeys(notes))}

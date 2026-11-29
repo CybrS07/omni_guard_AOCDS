@@ -51,28 +51,17 @@ def file_hashes(path: str) -> dict:
 
 # ---------------------------------------------------------------- local list of known-bad hashes
 def load_known_bad() -> dict[str, str]:
-    """{hash: name}. File format: one hash per line, optional name after it, '#' starts a comment."""
-    bad: dict[str, str] = {}
-    for f in KNOWN_BAD_FILES:
-        try:
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-                parts = line.split("#")[0].split(None, 1)
-                if parts and hash_kind(parts[0]):
-                    bad[parts[0].lower()] = parts[1].strip() if len(parts) > 1 else "known malware"
-        except OSError:
-            continue
-    return bad
+    """{hash: name} from the shipped list, the synced list and the downloaded lists (see hashdb.py)."""
+    import hashdb
+    return hashdb.load()
 
 
 def known_bad_match(hashes: dict) -> str:
     """The name of the malware if any of this file's hashes is on the local list, else ''."""
     if not hashes:
         return ""
-    bad = load_known_bad()
-    for n in HASH_NAMES:
-        if hashes.get(n) in bad:
-            return bad[hashes[n]]
-    return ""
+    import hashdb
+    return hashdb.local_match(*(hashes.get(n, "") for n in HASH_NAMES))
 
 
 # ---------------------------------------------------------------- digital signature (Windows)

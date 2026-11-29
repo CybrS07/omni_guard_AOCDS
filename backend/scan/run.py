@@ -25,9 +25,11 @@ if "--ssl-check" in sys.argv:   # used by the build: prove the frozen program ca
     print("ssl ok:", ssl.OPENSSL_VERSION)
     sys.exit(0)
 
+import admin  # noqa: E402
 import uvicorn  # noqa: E402
 
 from server import app  # noqa: E402
 
 if __name__ == "__main__":
+    admin.require_admin()
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("SOC_SCAN_PORT", "8000")), log_level="warning")

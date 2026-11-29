@@ -229,6 +229,7 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
     // Read the registry again once, so we can see what each change left behind.
     let entries = reg.scan_entries();
     let _ = reg.after_scan(None, &entries);
+    reg.isolate_pending(None);
 
     for (mut c, ev) in changes {
         if c.process_verdict == "ours" {

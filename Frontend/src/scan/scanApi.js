@@ -32,3 +32,11 @@ export async function scanApi(path, { method = 'GET', body, token } = {}) {
   }
   return data
 }
+
+/**
+ * Tell the agents what the person decided, so `train_deep.py <model> --finetune` can adjust the weights on this PC.
+ * Only numbers are stored (see ai_api.py /deep/feedback). Never blocks or shows an error: the decision itself already happened.
+ */
+export function teachAgent(body) {
+  scanApi('/ai/deep/feedback', { method: 'POST', body }).catch(() => {})
+}

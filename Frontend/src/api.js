@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -48,6 +48,7 @@ export function usePoll(path, ms, enabled = true) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [tick, setTick] = useState(0)
+  const last = useRef('')  // the previous answer as text: an identical answer must not re-render the page
 
   useEffect(() => {
     if (!enabled || !path) return undefined
@@ -57,8 +58,12 @@ export function usePoll(path, ms, enabled = true) {
       try {
         const d = await api(path)
         if (alive) {
-          setData(d)
-          setError(null)
+          const text = JSON.stringify(d)
+          if (text !== last.current) {  // only a real change touches the screen
+            last.current = text
+            setData(d)
+          }
+          setError((old) => (old === null ? old : null))
         }
       } catch (e) {
         if (alive) setError(e)
@@ -73,4 +78,41 @@ export function usePoll(path, ms, enabled = true) {
   }, [path, ms, enabled, tick])
 
   return { data, error, reload: () => setTick((t) => t + 1) }
+}
+
+/**
+ * Keeps the page where the person scrolled it. Live data (graphs, ports, lists) re-renders every second or two; if anything
+ * makes the browser throw the page back to the top while the person is reading lower down, put it back.
+ * A new page (route change) starts at the top as usual.
+ */
+export function useKeepScroll(routeKey) {
+  useEffect(() => {
+    let wanted = 0  // where the person last left the page
+    let lastInput = 0  // when they last touched the scroll (wheel, keys, touch, scrollbar)
+    const touch = () => { lastInput = Date.now() }
+    const onScroll = () => {
+      if (Date.now() - lastInput < 800) wanted = window.scrollY  // the person scrolled: remember it
+    }
+    const fix = () => {
+      if (wanted > 0 && window.scrollY < wanted - 40 && Date.now() - lastInput > 800) {
+        const max = document.documentElement.scrollHeight - window.innerHeight
+        if (max >= wanted - 40) window.scrollTo({ top: wanted, behavior: 'instant' })  // the page is still tall enough: it was thrown up, not shortened
+      }
+    }
+    const obs = new MutationObserver(() => requestAnimationFrame(fix))
+    obs.observe(document.body, { childList: true, subtree: true })
+    window.addEventListener('wheel', touch, { passive: true })
+    window.addEventListener('touchstart', touch, { passive: true })
+    window.addEventListener('keydown', touch)
+    window.addEventListener('pointerdown', touch)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      obs.disconnect()
+      window.removeEventListener('wheel', touch)
+      window.removeEventListener('touchstart', touch)
+      window.removeEventListener('keydown', touch)
+      window.removeEventListener('pointerdown', touch)
+      window.removeEventListener('scroll', onScroll)
+    }
+  }, [routeKey])
 }

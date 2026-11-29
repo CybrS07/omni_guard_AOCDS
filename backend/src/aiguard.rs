@@ -7,7 +7,7 @@
 //! Response mode (kept in <data>/aiguard.json):
 //!   off      nothing is done by itself (a manual scan still shows its findings)
 //!   suggest  the fitting action is shown and a person presses "Run now"
-//!   auto     high-confidence actions run by themselves
+//!   (there is no "auto" mode: the app never decides and acts on its own; an old "auto" setting is read as "suggest")
 //!
 //! Safety rails in EVERY mode: Windows core programs and this app are never killed, your own addresses are never blocked,
 //! one action per target per 10 minutes, at most 6 automatic actions per 10 minutes, every action is logged.
@@ -134,7 +134,7 @@ fn normalize_mode(m: &str) -> Option<&'static str> {
     match m.trim().to_lowercase().as_str() {
         "off" => Some("off"),
         "suggest" => Some("suggest"),
-        "auto" => Some("auto"),
+        "auto" => Some("suggest"), // there is no self-acting mode any more: an old "auto" setting becomes "suggest"
         _ => None,
     }
 }
@@ -158,7 +158,7 @@ fn save(r: &Runtime) {
 
 /// Changes the response mode (off | suggest | auto) and saves it.
 pub fn set_mode(mode: &str) -> Result<String, String> {
-    let m = normalize_mode(mode).ok_or("mode must be off, suggest or auto")?; // reject anything else
+    let m = normalize_mode(mode).ok_or("mode must be off or suggest")?; // reject anything else
     let mut r = rt();
     r.persist.mode = m.to_string();
     save(&r);
@@ -395,7 +395,7 @@ fn net_round(st: &Arc<AppState>) {
     match crate::intel_client::post_json(&st.cfg.intel_url, "/api/ai/netshield", &json!({ "connections": conns, "listening": listening })) {
         Ok(v) => {
             let verdict = v["verdict"].as_str().unwrap_or("ok").to_string();
-            rt().last_net = json!({ "at": crate::util::now_iso(), "verdict": verdict, "score": v["score"], "graph": v["graph"], "reasons": v["reasons"], "nodes": v["nodes"], "error": v["error"] }); // keep it for the page
+            rt().last_net = json!({ "at": crate::util::now_iso(), "verdict": verdict, "score": v["score"], "graph": v["graph"], "reasons": v["reasons"], "nodes": v["nodes"], "error": v["error"], "flow": v["flow"], "deep": v["deep"] }); // keep it for the page (flow = surge / scan / upload watcher)
             if verdict != "ok" {
                 if let Some(reasons) = v["reasons"].as_array() {
                     let text = reasons.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | ");
@@ -405,6 +405,21 @@ fn net_round(st: &Arc<AppState>) {
             if let Some(actions) = v["actions"].as_array() {
                 for a in actions {
                     handle(st, a, "Net-Shield", false, "auto"); // the response the model recommends (block_ip)
+                }
+            }
+            let flow = &v["flow"]; // sudden surge of incoming traffic, scans, silent upload: rules first, the trained flow network as a second opinion
+            let fv = flow["verdict"].as_str().unwrap_or("ok");
+            if fv != "ok" {
+                let mut text = flow["rules"]["fired"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+                if let Some(adv) = flow["advice"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()) {
+                    text = format!("{text} What to do: {adv}"); // the first piece of advice goes into the alert
+                }
+                let title = match fv { "surge" => "Sudden surge of incoming traffic (possible DoS)", "scan" => "This PC is being scanned", _ => "Large silent upload (possible data exfiltration)" };
+                st.alert("network", if fv == "surge" { "high" } else { "medium" }, title.to_string(), text, None, &format!("flow-{fv}"), 300); // raise an alert
+                if let Some(actions) = flow["actions"].as_array() {
+                    for a in actions {
+                        handle(st, a, "Traffic watch", false, "auto"); // block_ip for a few public sources (the safety rails and the response mode still decide)
+                    }
                 }
             }
         }
@@ -638,7 +653,7 @@ mod tests {
 
     #[test]
     fn modes_and_scan_styles_are_validated() {
-        assert_eq!(normalize_mode(" AUTO "), Some("auto"));
+        assert_eq!(normalize_mode(" AUTO "), Some("suggest"), "no self-acting mode");
         assert_eq!(normalize_mode("suggest"), Some("suggest"));
         assert_eq!(normalize_mode("off"), Some("off"));
         assert_eq!(normalize_mode("yolo"), None);

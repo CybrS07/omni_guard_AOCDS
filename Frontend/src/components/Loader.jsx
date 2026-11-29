@@ -1,6 +1,7 @@
 import { Loader } from '@mantine/core'
 import { useEffect, useState } from 'react'
 import Button from './Button.jsx'
+import Logo from './Logo.jsx'
 
 /** Small loading animation for panels (the Mantine "bars" loader). */
 export function Bars() {
@@ -11,29 +12,22 @@ export function Bars() {
 export function ShieldPulse({ size = 120 }) {
   return (
     <div className="shield-pulse" style={{ '--size': `${size}px` }} role="status" aria-label="Loading">
-      <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true">
-        <path d="M32 4 52 12v16c0 14-8.6 25.2-20 30C20.600 53.200 12 42 12 28V12z" />
-        <path className="tick" d="m22 31 7 7 13-14" />
-      </svg>
+      <Logo size={size} />
       <div className="hop"><i /><i /><i /></div>
     </div>
   )
 }
 
 const QUIPS = [
-  'Waking up the guard dogs…',
-  'Teaching the firewall some manners…',
-  'Counting open ports (there are always more)…',
-  'Polishing the shield, one pixel at a time…',
-  'Asking the packets where they are going…',
-  'Brewing a strong cup of cyber-coffee…',
-  'Checking under the bed for hidden scripts…',
-  'Convincing the logs to speak up…',
-  'Hiding the snacks from the zip bombs…',
-  'Almost there. The suspense is the best part…',
+  'Starting the agent…',
+  'Reading system state…',
+  'Loading firewall rules…',
+  'Checking open ports…',
+  'Loading the scan models…',
+  'Almost ready…',
 ]
 
-/** Rotates through the lines so the wait is a bit less boring. */
+/** Rotates through the lines so the wait shows what is happening. */
 export function Quips({ every = 1700 }) {
   const [i, setI] = useState(() => Math.floor(Math.random() * QUIPS.length))
   useEffect(() => {

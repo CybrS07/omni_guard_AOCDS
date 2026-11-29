@@ -62,8 +62,7 @@ pub fn init(cfg: &Config) {
     let saved: Saved = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let default_on = |n: &str| match n {
         "downloads" => cfg.download_monitor,
-        "software" => cfg.software_check,
-        _ => true,
+        _ => true, // automated: every guard starts with the agent; each can still be stopped or set to manual in Settings
     };
     let mut svcs = BTreeMap::new();
     for d in DEFS {

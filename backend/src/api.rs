@@ -66,6 +66,7 @@ pub fn router(st: Shared) -> Router {
         .route("/api/filescan/start", post(filescan_start))
         .route("/api/filescan/status", get(filescan_status))
         .route("/api/filescan/cancel", post(filescan_cancel))
+        .route("/api/filescan/source", post(filescan_source))
         .route("/api/filescan/monitor", get(filescan_monitor))
         .route("/api/netwatch", get(netwatch_list))
         .route("/api/settings", get(settings_get))
@@ -88,6 +89,7 @@ pub fn router(st: Shared) -> Router {
         .route("/api/registry/delete", post(registry_delete))
         .route("/api/registry/reset", post(registry_reset))
         .route("/api/registry/trust", post(registry_trust))
+        .route("/api/registry/isolated", post(registry_isolated))
         .route("/api/registry/point", post(registry_point))
         .route("/api/registry/windows-point", post(registry_windows_point))
         .route("/api/registry/restore", post(registry_restore))
@@ -997,4 +999,30 @@ async fn aiguard_act(State(st): State<Shared>, h: HeaderMap, Json(b): Json<Value
         Some(r) => Ok(Json(json!({ "result": r, "state": crate::aiguard::view() }))),
         None => Err(fail(StatusCode::BAD_REQUEST, "unknown action")),
     }
+}
+
+#[derive(Deserialize)]
+struct SourceBody {
+    source: String,
+    allow: bool,
+}
+
+/// One decision for a whole app / folder: allow (put files back, trust it) or remove everything flagged in it.
+async fn filescan_source(State(st): State<Shared>, Json(b): Json<SourceBody>) -> ApiResult {
+    let s = st.clone();
+    let v = blocking(move || crate::filescan::decide_source(&s, &b.source, b.allow)).await?.map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct IsolatedBody {
+    id: String,
+    allow: bool,
+}
+
+/// Answer for an entry the guard isolated (>= 96 % sure): allow = put it back, otherwise it stays removed.
+async fn registry_isolated(State(st): State<Shared>, Json(b): Json<IsolatedBody>) -> ApiResult {
+    let s = st.clone();
+    let msg = blocking(move || s.registry.decide_isolated(&b.id, b.allow)).await?.map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "message": msg })))
 }

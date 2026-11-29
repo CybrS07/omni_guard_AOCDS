@@ -1,7 +1,7 @@
 // Omni Guard AOCDS desktop shell (Electron).
 //   packaged:  starts soc-agent.exe + soc-scan.exe, serves the dashboard, opens one window.
 //   --dev:     only opens a window on the Vite dev server (which starts the agent + scan itself).
-const { app, BrowserWindow, dialog, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, session, shell } = require('electron')
 const { spawn, spawnSync } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -12,6 +12,58 @@ const { createServer } = require('./server.cjs')
 const DEV = process.argv.includes('--dev')
 const DEV_URL = 'http://127.0.0.1:5173'
 const kids = []
+const BACKGROUND = process.argv.includes('--background') // started at sign-in: stay in the tray, no window
+let tray = null
+let mainWin = null
+
+/** True when this program has administrator rights (Windows: fltmc only works elevated). */
+const isAdmin = () => process.platform !== 'win32' || spawnSync('fltmc', [], { windowsHide: true }).status === 0
+
+/** One short Windows notification. */
+const notify = (title, body) => { try { if (Notification.isSupported()) new Notification({ title, body, icon: path.join(__dirname, 'build', 'icon.png') }).show() } catch { /* no desktop: ignore */ } }
+
+/** Start at every sign-in WITH administrator rights and without a UAC question: a scheduled task that runs at the highest level. */
+function ensureAutostart() {
+  if (process.platform !== 'win32' || DEV) return
+  const r = spawnSync('schtasks', ['/Create', '/TN', 'OmniGuardAOCDS', '/TR', `"${process.execPath}" --background`, '/SC', 'ONLOGON', '/RL', 'HIGHEST', '/F'], { windowsHide: true })
+  if (r.status !== 0) notify('Omni Guard AOCDS', 'Could not set up start at sign-in. Run the app once as administrator.')
+}
+
+/** Windows pop-up for every new medium/high alert (firewall, downloads, port watch...), even when the window is closed. */
+function startAlertNotifier(port, tokenFile) {
+  let last = null
+  const poll = () => {
+    let token = ''
+    try { token = fs.readFileSync(tokenFile, 'utf8').trim() } catch { /* agent not ready */ }
+    const req = require('node:http').get({ host: '127.0.0.1', port, path: '/api/alerts', headers: { 'x-soc-token': token }, timeout: 4000 }, (r) => {
+      let b = ''
+      r.on('data', (c) => (b += c))
+      r.on('end', () => {
+        try {
+          const list = JSON.parse(b).alerts || []
+          const top = list.reduce((m, a) => Math.max(m, a.id), 0)
+          if (last !== null) for (const a of list.filter((x) => x.id > last && x.severity !== 'low').reverse().slice(0, 3)) notify(`Omni Guard: ${a.severity} alert`, `${a.title}${a.detail ? ' - ' + String(a.detail).slice(0, 120) : ''}`)
+          last = Math.max(last ?? 0, top)
+        } catch { /* not ready yet */ }
+      })
+    })
+    req.on('error', () => {})
+    req.on('timeout', () => req.destroy())
+  }
+  setInterval(poll, 5000)
+}
+
+/** Tray icon: the app keeps protecting after the window is closed. */
+function makeTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 }))
+  tray.setToolTip('Omni Guard AOCDS - protection is running')
+  const open = () => { if (mainWin) { mainWin.show(); mainWin.focus() } }
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open dashboard', click: open },
+    { label: 'Stop protection and quit', click: () => { app.isQuitting = true; app.quit() } },
+  ]))
+  tray.on('click', open)
+}
 
 const portBusy = (port) =>
   new Promise((resolve) => {
@@ -88,7 +140,8 @@ async function run(name, port, exe, args, opts, logDir) {
   p.on('exit', (code) => {
     if (app.isQuitting) return
     if (code) report[name] = { state: 'failed', lines: tail(logPath, 25) }
-    if (!code || Date.now() - startedAt > 60 * 1000) return
+    if (Date.now() - startedAt > 60 * 1000) { notify('Omni Guard AOCDS', `${name} stopped and is being restarted.`); setTimeout(() => run(name, port, exe, args, opts, logDir), 5000); return } // always on: restart after a late stop
+    if (!code) return
     const last = tail(logPath).join('\n')
     dialog.showErrorBox(`Omni Guard: ${name} stopped (code ${code})`, `${last || 'It printed nothing.'}\n\nFull log: ${logPath}`)
   })
@@ -224,6 +277,7 @@ async function boot() {
       }),
       tokenFiles: [path.join(programData, 'SocMonitor', 'api-token.txt')],
     })
+    startAlertNotifier(ports.agent, path.join(programData, 'SocMonitor', 'api-token.txt'))
     origin = `http://127.0.0.1:${port}`
     // the window (and nothing else) gets the key
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (d, cb) => {
@@ -236,9 +290,13 @@ async function boot() {
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(false))
 
   const win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 980, minHeight: 640, title: 'Omni Guard AOCDS', backgroundColor: '#1c0221', autoHideMenuBar: true,
+    show: !BACKGROUND,
+    width: 1360, height: 860, minWidth: 980, minHeight: 640, title: 'Omni Guard AOCDS', icon: path.join(__dirname, 'build', 'icon.png'), backgroundColor: '#001242', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   })
+  mainWin = win
+  // closing the window hides it: the agent and the scan service keep running in the background
+  win.on('close', (e) => { if (!app.isQuitting && !DEV) { e.preventDefault(); win.hide(); notify('Omni Guard AOCDS', 'Still protecting in the background. Use the tray icon to open or stop it.') } })
   win.webContents.setWindowOpenHandler(({ url }) => (/^https:/.test(url) && shell.openExternal(url), { action: 'deny' }))
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(origin)) e.preventDefault() })
 
@@ -247,13 +305,18 @@ async function boot() {
     try { await win.loadURL(origin) } catch { if (!win.isDestroyed()) setTimeout(load, 1500) }
   }
   load()
+  makeTray()
+  ensureAutostart()
+  if (isAdmin()) notify('Omni Guard AOCDS', 'Protection is running with administrator rights: firewall, downloads and port watch are active.')
+  else notify('Omni Guard AOCDS', 'Not running as administrator: firewall changes and security logs are limited. Restart the app and accept the Windows prompt.')
   setupUpdates(win, path.join(process.env.ProgramData || 'C:\\ProgramData', 'SocMonitor'))
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.whenReady().then(boot)
-  app.on('window-all-closed', () => app.quit())
+  app.on('window-all-closed', () => { /* stay alive in the tray; quit only from the tray menu */ })
+  app.on('second-instance', () => { if (mainWin) { mainWin.show(); mainWin.focus() } })
   app.on('before-quit', () => {
     app.isQuitting = true
     stopAll()

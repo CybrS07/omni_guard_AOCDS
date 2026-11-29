@@ -1,12 +1,13 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { api, usePoll } from '../api.js'
 import Button from '../components/Button.jsx'
-import { Confirm, useToast } from '../components/Feedback.jsx'
+import { useToast } from '../components/Feedback.jsx'
 import ExportBar from '../components/ExportBar.jsx'
 import Icon from '../components/Icon.jsx'
 import { Bars } from '../components/Loader.jsx'
 import { clock } from '../format.js'
 import { copyText } from '../export.js'
+import { teachAgent } from '../scan/scanApi.js'
 import CheckServices from '../components/CheckServices.jsx'
 import ContentReport from '../components/ContentReport.jsx'
 
@@ -34,39 +35,54 @@ export default function Downloads() {
   const { data, error, reload } = usePoll('/downloads', 3000)
   const toast = useToast()
   const [open, setOpen] = useState(null)
-  const [ask, setAsk] = useState(null) // {item, allow}
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(null) // id of the row that is being changed
+  const [sure, setSure] = useState(null) // "<id>:<what>" waiting for the second click on a destructive button
 
-  const decide = async () => {
-    setBusy(true)
+  // A destructive button needs two clicks inside the row (no popup): the first arms it, the second does it.
+  useEffect(() => {
+    if (!sure) return undefined
+    const t = setTimeout(() => setSure(null), 4000)
+    return () => clearTimeout(t)
+  }, [sure])
+
+  const decide = async (item, allow) => {
+    setBusy(item.id)
     try {
-      await api('/downloads/decision', { method: 'POST', body: { id: ask.item.id, allow: ask.allow } })
-      toast(ask.allow ? `${ask.item.name} allowed and saved` : `${ask.item.name} removed completely`)
-      setAsk(null)
-      reload()
+      await api('/downloads/decision', { method: 'POST', body: { id: item.id, allow } })
+      if (allow) teachAgent({ model: 'header_net', label: 0, path: item.original_path || item.held_path })  // an allowed file is back at its original place  // "this file is fine" teaches the header agent
+      toast(allow ? `${item.name} allowed and saved` : `${item.name} removed completely`)
     } catch (e) {
       toast(e.message, 'err')
-      setAsk(null)
-      reload()
     } finally {
-      setBusy(false)
+      setBusy(null)
+      setSure(null)
+      reload()
     }
   }
 
   // Delete the file (if still there) and forget the entry
-  const [removing, setRemoving] = useState(null)
-  const removeEntry = async () => {
-    setBusy(true)
+  const removeEntry = async (item) => {
+    setBusy(item.id)
     try {
-      const answer = await api('/downloads/remove', { method: 'POST', body: { id: removing.id } })
+      const answer = await api('/downloads/remove', { method: 'POST', body: { id: item.id } })
       toast(answer.message)
-      reload()
     } catch (e) {
       toast(e.message, 'err')
     } finally {
-      setBusy(false)
-      setRemoving(null)
+      setBusy(null)
+      setSure(null)
+      reload()
     }
+  }
+
+  // Two-click button: first click arms it ("Sure?"), second click runs `go`
+  const twoClick = (item, what, label, go, tone = 'danger') => {
+    const key = `${item.id}:${what}`
+    return (
+      <Button size="sm" tone={tone} disabled={busy === item.id} onClick={() => (sure === key ? go() : setSure(key))}>
+        {sure === key ? 'Sure? Click again' : label}
+      </Button>
+    )
   }
 
   const items = data?.items || []
@@ -85,16 +101,12 @@ export default function Downloads() {
       {error && <div className="empty">{error.message}</div>}
       {!data && !error && <div className="empty"><Bars /></div>}
 
-      {waiting.map((i) => (
-        <div key={i.id} className="panel" style={{ borderColor: 'var(--danger)', marginBottom: 16 }}>
-          <div className="panel-head"><h2><Icon name="alertTriangle" size={20} /> {i.name} is held in isolation</h2></div>
-          <p style={{ margin: '0 0 12px' }}>{i.note}</p>
-          <div className="toolbar">
-            <Button onClick={() => setAsk({ item: i, allow: true })}>Allow (keep the file)</Button>
-            <Button tone="danger" onClick={() => setAsk({ item: i, allow: false })}>Remove completely</Button>
-          </div>
+      {waiting.length > 0 && (
+        <div className="panel" style={{ borderColor: 'var(--danger)', marginBottom: 16 }}>
+          <div className="panel-head"><h2><Icon name="alertTriangle" size={20} /> {waiting.length} download{waiting.length === 1 ? ' is' : 's are'} held and waiting for you</h2></div>
+          <p style={{ margin: 0 }}>Decide in the table below: Allow keeps the file, Remove deletes it. Click a row to see why.</p>
         </div>
-      ))}
+      )}
 
       <div className="panel" style={{ marginBottom: 16 }}>
         <div className="panel-head">
@@ -117,8 +129,15 @@ export default function Downloads() {
                       <td className="mono">{i.info.version || '-'}</td>
                       <td>{v ? <span className={`pill ${VERDICT[v] || 'info'}`}>{v}</span> : <span className="muted">-</span>}</td>
                       <td><span className={`pill flat ${tone}`}>{label}</span></td>
-                      <td onClick={(ev) => ev.stopPropagation()}>
-                        {i.status !== 'analyzing' && <Button size="sm" tone="danger" onClick={() => setRemoving(i)}>Remove</Button>}
+                      <td onClick={(ev) => ev.stopPropagation()} className="nw">
+                        {i.status === 'awaiting_user' ? (
+                          <div className="toolbar" style={{ flexWrap: 'nowrap' }}>
+                            <Button size="sm" disabled={busy === i.id} onClick={() => decide(i, true)}>Allow</Button>
+                            {twoClick(i, 'del', 'Remove', () => decide(i, false))}
+                          </div>
+                        ) : (
+                          i.status !== 'analyzing' && twoClick(i, 'entry', 'Remove', () => removeEntry(i))
+                        )}
                       </td>
                     </tr>
                     {open === i.id && <tr><td colSpan="6" style={{ background: 'var(--inset)' }}><Detail i={i} /></td></tr>}
@@ -133,29 +152,6 @@ export default function Downloads() {
 
       <CheckServices />
 
-      {removing && (
-        <Confirm
-          danger
-          busy={busy}
-          title={`Remove ${removing.name}?`}
-          body="The file is deleted from your folder (or from isolation) and the entry disappears from this list. This cannot be undone."
-          confirmLabel="Remove"
-          onConfirm={removeEntry}
-          onCancel={() => setRemoving(null)}
-        />
-      )}
-
-      {ask && (
-        <Confirm
-          danger={!ask.allow}
-          busy={busy}
-          title={ask.allow ? `Allow ${ask.item.name}?` : `Remove ${ask.item.name}?`}
-          body={ask.allow ? 'The file will be moved back to where you downloaded it. Only do this if you trust it.' : 'The file will be deleted completely and cannot be recovered.'}
-          confirmLabel={ask.allow ? 'Allow' : 'Remove'}
-          onConfirm={decide}
-          onCancel={() => setAsk(null)}
-        />
-      )}
     </>
   )
 }
@@ -194,12 +190,13 @@ function Detail({ i }) {
           )}
           {v.cves?.length > 0 && (
             <table>
-              <thead><tr><th>CVE</th><th>Score</th><th>Patch</th><th>What</th></tr></thead>
+              <thead><tr><th>CVE</th><th>Score</th><th>Likely exploited</th><th>Patch</th><th>What</th></tr></thead>
               <tbody>
                 {v.cves.map((c) => (
                   <tr key={c.id}>
                     <td className="mono nw"><a href={`https://nvd.nist.gov/vuln/detail/${c.id}`} target="_blank" rel="noreferrer">{c.id}</a></td>
                     <td>{c.score} {c.severity}</td>
+                    <td className="nw">{c.exploit_likelihood != null ? `${Math.round(c.exploit_likelihood * 100)}%` : '-'}</td>
                     <td>{c.fixed_in ? `fixed in ${c.fixed_in}` : c.patch_available ? 'available' : 'none listed'}</td>
                     <td className="muted">{c.summary}</td>
                   </tr>

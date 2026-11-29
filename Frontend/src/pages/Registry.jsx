@@ -79,6 +79,8 @@ export default function Registry() {
         <span className="hint">Last scan: {data.last_scan || 'not yet'}</span>
       </div>
 
+      <IsolatedPanel rows={data.isolated || []} onChanged={reload} />
+
       <GuardCard audit={data.audit} autoRevert={data.auto_revert} onChanged={reload} />
 
       <div className="panel">
@@ -126,5 +128,39 @@ function Header({ children }) {
       </div>
       <div className="toolbar">{children}</div>
     </div>
+  )
+}
+
+/** Entries the guard was 96% sure about: already taken out of the registry, waiting for Allow (put back) or Remove. */
+function IsolatedPanel({ rows, onChanged }) {
+  const toast = useToast()
+  if (!rows.length) return null
+  const groups = {}
+  for (const r of rows) (groups[r.group || 'No owner'] ||= []).push(r)
+  const decide = async (id, allow) => {
+    try {
+      const a = await api('/registry/isolated', { method: 'POST', body: { id, allow } })
+      toast(a.message)
+      onChanged()
+    } catch (e) {
+      toast(e.message, 'err')
+    }
+  }
+  return (
+    <Alert color="red" mb="md" title="Isolated and waiting for you">
+      {Object.entries(groups).map(([g, list]) => (
+        <div key={g} style={{ marginTop: 8 }}>
+          <b>{g}</b>: {list.length} registry entr{list.length === 1 ? 'y' : 'ies'} (96%+ sure)
+          {list.map((r) => (
+            <div key={r.id} className="toolbar" style={{ marginTop: 4 }}>
+              <span className="mono" style={{ wordBreak: 'break-all' }}>{r.name}</span>
+              <span className="hint">{Math.round(r.confidence * 100)}% - {r.reason}</span>
+              <Button size="sm" onClick={() => decide(r.id, true)}>Allow (put back)</Button>
+              <Button size="sm" onClick={() => decide(r.id, false)}>Keep removed</Button>
+            </div>
+          ))}
+        </div>
+      ))}
+    </Alert>
   )
 }

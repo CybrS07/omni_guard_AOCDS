@@ -457,4 +457,7 @@ def main(argv=None) -> dict:
 
 
 if __name__ == "__main__":
+    import admin
+
+    admin.require_admin()
     main()

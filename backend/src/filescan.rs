@@ -87,6 +87,55 @@ pub struct FileResult {
     pub yara: Option<Value>,
     pub analysis: String, // "python" | "rust-only"
     pub note: String,
+    /// How sure the agent is that this is malware (0..1). At or above ISOLATE_AT the file is isolated and the user is asked.
+    pub confidence: f64,
+    pub confidence_why: String,
+    /// The app or folder this file belongs to; every file of one source is reported as ONE alert.
+    pub source: String,
+    /// true when the agent moved the file into isolation (it waits there for Allow / Remove)
+    pub isolated: bool,
+    /// id of the isolation entry (Downloads list) when `isolated`
+    pub item_id: String,
+}
+
+/// At or above this confidence the file is isolated at once and the user decides.
+pub const ISOLATE_AT: f64 = 0.96;
+
+/// Names of folders that only CONTAIN apps: the app is the next folder below them.
+const CONTAINERS: &[&str] = &[
+    "program files", "program files (x86)", "programdata", "appdata", "local", "roaming", "programs", "downloads", "desktop",
+    "documents", "temp", "users", "windows", "common files", "home", "opt", "usr", "var", "tmp", "applications", "library",
+];
+
+/// The app or folder a file belongs to: "/Program Files/Acme/bin/a.dll" -> "Acme". For a file directly in a
+/// container folder (Downloads) the source is the file's own folder (or the file name when there is no sub-folder).
+pub fn source_of(path: &Path, roots: &[PathBuf]) -> String {
+    let comps: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    // below a scan root the first folder under the root is the source (the user picked the root on purpose)
+    for r in roots {
+        if let Ok(rest) = path.strip_prefix(r) {
+            let parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let root_name = r.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !CONTAINERS.contains(&root_name.as_str()) && !root_name.is_empty() {
+                return r.file_name().unwrap().to_string_lossy().into_owned(); // the scanned folder itself is the source
+            }
+            if parts.len() > 1 {
+                return parts[0].clone();
+            }
+        }
+    }
+    let n = comps.len();
+    for (i, c) in comps.iter().enumerate() {
+        let l = c.to_lowercase();
+        let after_users = i > 0 && matches!(comps[i - 1].to_lowercase().as_str(), "users" | "home"); // the user's own name is not an app
+        if CONTAINERS.contains(&l.as_str()) || l.ends_with(':') || l == "\\" || l == "/" || after_users {
+            continue;
+        }
+        if i + 1 < n {
+            return c.clone(); // first folder that is not a container
+        }
+    }
+    path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "(unknown)".into())
 }
 
 #[derive(Serialize, Clone)]
@@ -914,7 +963,7 @@ pub(crate) fn scan_file_as(st: &Shared, path: &Path, name: &str, allow_vt: bool,
     let mut r = FileResult {
         at: crate::util::now_iso(),
         path: path.display().to_string(), name, size, sha256: String::new(), kind: "unknown".into(), verdict: "clean".into(),
-        score: 0, findings: vec![], hidden: vec![], zip: None, vt: None, ident: None, metadata: None, pe_ai: None, yara: None, analysis: "rust-only".into(), note: String::new(),
+        score: 0, findings: vec![], hidden: vec![], zip: None, vt: None, ident: None, metadata: None, pe_ai: None, yara: None, analysis: "rust-only".into(), note: String::new(), confidence: 0.0, confidence_why: String::new(), source: String::new(), isolated: false, item_id: String::new(),
     };
     if size == 0 {
         return r;
@@ -957,6 +1006,8 @@ pub(crate) fn scan_file_as(st: &Shared, path: &Path, name: &str, allow_vt: bool,
                 r.pe_ai = v.get("pe_ai").filter(|x| !x.is_null()).cloned();
                 r.yara = v.get("yara").filter(|x| !x.is_null()).cloned();
                 r.note = v["note"].as_str().unwrap_or("").to_string();
+                r.confidence = v["confidence"].as_f64().unwrap_or(0.0);
+                r.confidence_why = v["confidence_why"].as_str().unwrap_or("").to_string();
                 r.analysis = "python".into();
             }
             Err(e) => {
@@ -1008,6 +1059,9 @@ fn collect(root: &Path, o: &Opts, cancel: &AtomicBool) -> (Vec<PathBuf>, bool) {
                     stack.push((e.path(), depth + 1));
                 }
             } else if ft.is_file() {
+                if e.file_name().to_string_lossy().to_lowercase().ends_with(".held") {
+                    continue; // already isolated and waiting for the user's decision
+                }
                 if !o.extensions.is_empty() {
                     let ext = e.path().extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
                     if !o.extensions.contains(&ext) {
@@ -1121,6 +1175,13 @@ fn run_job(st: Shared, cell: Arc<Cell>, roots: Vec<PathBuf>, opts: Opts) {
                     j.skipped += 1;
                 }
                 if r.verdict != "clean" && j.items.len() < MAX_RESULTS {
+                    let mut r = r;
+                    r.source = source_of(&p, &roots);
+                    if r.confidence >= ISOLATE_AT && !is_trusted(&st, &r.source) {
+                        drop(j); // isolating moves a file; do not hold the job lock meanwhile
+                        crate::downloads::quarantine(&st, &mut r);
+                        j = cell.job.lock().unwrap_or_else(|e| e.into_inner());
+                    }
                     j.items.push(r);
                     j.items.sort_by(|a, b| b.score.cmp(&a.score));
                 }
@@ -1135,14 +1196,80 @@ fn run_job(st: Shared, cell: Arc<Cell>, roots: Vec<PathBuf>, opts: Opts) {
     let (m, s, n, id, path) = (j.malicious, j.suspicious, j.scanned, j.id.clone(), j.path.clone());
     drop(j);
     st.log("apps", if m > 0 { "ALERT" } else { "INFO" }, format!("FILE_SCAN finished job={id} files={n} malicious={m} suspicious={s}"));
-    if m > 0 || s > 0 {
+    // ONE alert per source (app or folder): "Acme: 3 malicious, 5 suspicious". The user decides about the rest.
+    let items = st.filescan.status(Some(&id)).map(|j| j.items).unwrap_or_default();
+    for (src, (mal, sus, held)) in group_by_source(&items) {
+        if is_trusted(&st, &src) {
+            continue;
+        }
         st.alert(
-            "filescan", if m > 0 { "high" } else { "medium" },
-            format!("Folder scan: {m} malicious, {s} suspicious file(s)"),
-            format!("{path} - {n} files checked. Open the Scan page for the hidden scripts and details."),
-            None, &format!("filescan:{id}"), 60,
+            "filescan", if mal > 0 { "high" } else { "medium" },
+            format!("{src}: {mal} malicious, {sus} suspicious file(s)"),
+            format!("Found while scanning {path}. {held} of them are already isolated and wait for your decision. Open the Scan page to allow or remove this app / folder."),
+            None, &format!("filescan-src:{src}"), 600,
         );
     }
+}
+
+/// (malicious, suspicious, isolated) per source.
+pub fn group_by_source(items: &[FileResult]) -> std::collections::BTreeMap<String, (usize, usize, usize)> {
+    let mut m: std::collections::BTreeMap<String, (usize, usize, usize)> = Default::default();
+    for r in items {
+        let e = m.entry(r.source.clone()).or_default();
+        if r.verdict == "malicious" { e.0 += 1 } else { e.1 += 1 }
+        if r.isolated { e.2 += 1 }
+    }
+    m
+}
+
+// ------------------------------------------------------------------ sources the user trusted ("Allow")
+
+fn trusted_file(st: &AppState) -> PathBuf {
+    PathBuf::from(&st.cfg.data_dir).join("filescan_trusted.json")
+}
+
+/// Has the user allowed this app / folder before? (then it is not isolated or reported again)
+pub fn is_trusted(st: &AppState, source: &str) -> bool {
+    std::fs::read_to_string(trusted_file(st)).ok()
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .map(|v| v.iter().any(|x| x.eq_ignore_ascii_case(source)))
+        .unwrap_or(false)
+}
+
+fn trust(st: &AppState, source: &str) {
+    let mut v: Vec<String> = std::fs::read_to_string(trusted_file(st)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if !v.iter().any(|x| x.eq_ignore_ascii_case(source)) {
+        v.push(source.to_string());
+        let _ = std::fs::write(trusted_file(st), serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+}
+
+/// The user's decision for a whole source. allow = put every isolated file back and trust the source;
+/// remove = delete every isolated file and every other flagged file of that source.
+pub fn decide_source(st: &Shared, source: &str, allow: bool) -> Result<Value, String> {
+    let mut done = 0usize;
+    // 1. everything the agent isolated for this source
+    for it in st.downloads.list() {
+        if it.status == "awaiting_user" && it.verdict.as_ref().and_then(|v| v["source"].as_str()) == Some(source) {
+            crate::downloads::resolve(st, &it.id, allow, "source-decision").map(|_| done += 1).ok();
+        }
+    }
+    // 2. files below the isolation line that were only listed: removed on "remove", left alone on "allow"
+    let mut gone = 0usize;
+    if !allow {
+        if let Some(job) = st.filescan.status(None) {
+            for r in job.items.iter().filter(|r| r.source == source && !r.isolated) {
+                if std::fs::remove_file(&r.path).is_ok() {
+                    gone += 1;
+                }
+            }
+        }
+    }
+    if allow {
+        trust(st, source);
+    }
+    st.log("apps", "INFO", format!("FILE_SOURCE_DECISION {source} allow={allow} isolated_resolved={done} removed={gone}"));
+    Ok(json!({ "source": source, "allowed": allow, "resolved": done, "removed": gone }))
 }
 
 // ------------------------------------------------------------------ folder picker for the dashboard
@@ -1219,3 +1346,25 @@ pub fn remember_download(st: &Shared, mut r: FileResult) {
 
 
 // ------------------------------------------------------------------ tests
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn source_is_the_app_not_the_file() {
+        let none: Vec<PathBuf> = vec![];
+        assert_eq!(source_of(Path::new("/Program Files/Acme/bin/a.dll"), &none), "Acme");
+        assert_eq!(source_of(Path::new("/Users/bob/AppData/Local/Evil/x.exe"), &none), "Evil");
+        assert_eq!(source_of(Path::new("/Users/bob/Downloads/tool/a.exe"), &none), "tool");
+    }
+
+    #[test]
+    fn scan_root_children_are_sources() {
+        let root = vec![PathBuf::from("/data/Downloads")];
+        assert_eq!(source_of(Path::new("/data/Downloads/AppA/x/y.exe"), &root), "AppA");
+        assert_eq!(source_of(Path::new("/data/Downloads/AppB/z.exe"), &root), "AppB");
+        let one = vec![PathBuf::from("/data/MyApp")];
+        assert_eq!(source_of(Path::new("/data/MyApp/sub/y.exe"), &one), "MyApp");
+    }
+}

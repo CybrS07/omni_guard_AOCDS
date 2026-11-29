@@ -2,6 +2,7 @@ import { Badge } from '@mantine/core'
 import { Fragment, useState } from 'react'
 import { api } from '../../api.js'
 import Button from '../Button.jsx'
+import { teachAgent } from '../../scan/scanApi.js'
 import { Confirm, useToast } from '../Feedback.jsx'
 import HowToFind from './HowToFind.jsx'
 
@@ -95,7 +96,7 @@ export default function EntriesTable({ rows, onChanged }) {
                           </Button>
                         )}
                         {e.verdict === 'malware' || e.verdict === 'unknown' ? (
-                          <Button size="sm" onClick={() => call('/registry/trust', { id: e.id, on: true }, 'Trusted')}>
+                          <Button size="sm" onClick={() => { teachAgent({ model: 'reg_net', label: 0, key: e.key, value: e.name, data: e.command }); call('/registry/trust', { id: e.id, on: true }, 'Trusted') }}>
                             I trust this
                           </Button>
                         ) : null}
@@ -130,7 +131,7 @@ export default function EntriesTable({ rows, onChanged }) {
           title={`Delete ${ask.name}?`}
           body="A restore point is saved first, so you can put it back from the Restore points tab."
           confirmLabel="Delete"
-          onConfirm={() => call('/registry/delete', { id: ask.id }, 'Deleted')}
+          onConfirm={() => { if (ask.verdict === 'malware') teachAgent({ model: 'reg_net', label: 1, key: ask.key, value: ask.name, data: ask.command }); call('/registry/delete', { id: ask.id }, 'Deleted') }}
           onCancel={() => setAsk(null)}
         />
       )}

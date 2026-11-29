@@ -3,7 +3,7 @@
 .scan-card {
   width: min(460px, 100%); display: grid; gap: 14px;
   padding: 24px; border-radius: 18px;
-  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  background: var(--panel);
   border: 1px solid var(--line-strong); box-shadow: var(--shadow);
 }
 .scan-card.center { text-align: center; justify-items: center; }

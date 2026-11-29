@@ -1,0 +1,27 @@
+{
+ "ghost_cnn_int8.onnx": {
+  "dataset": "CIC-MalMem-2022 (58,596 memory dumps, 55 Volatility/VolMemLyzer numbers each)",
+  "int8_fp32_agreement": 1.0,
+  "label_shuffle_control_accuracy": 0.4232,
+  "note": "55 numbers laid on an 8x8 grid (not raw RAM pixels); lab virtual machines; use on VolMemLyzer rows of memory dumps, not on the live PC",
+  "parameters": 18209,
+  "quantisation": "int8",
+  "sha256": "9aa26773be0475e479567960a524b773b759a4f4fb89d1c9240d74797827dc10",
+  "size_kb": 24.6,
+  "test": {
+   "accuracy": 0.9998,
+   "auc": 1.0,
+   "false_alarm_rate": 0.0004,
+   "n": 12702,
+   "precision": 0.9994,
+   "recall": 1.0
+  },
+  "test_malware_families_never_seen": [
+   "Spyware-TIBS",
+   "Trojan-Emotet",
+   "Trojan-Refroso"
+  ],
+  "threshold": 0.05,
+  "trained_at": 1795905490.2844265
+ }
+}

@@ -1,3 +1,4 @@
+#Requires -RunAsAdministrator
 <#
   Builds the agent and produces a distributable package:
       dist\soc-agent-<version>\   soc-agent.exe, config.json, README.txt

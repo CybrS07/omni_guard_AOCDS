@@ -1,5 +1,12 @@
 # Omni Guard AOCDS
 
+> **Scope of this release (FYP 1):** the firewall, the download guard and the port watcher, running by themselves in the background.
+> It asks for administrator rights once (the app is built to require them), starts at every sign-in with those rights, stays in the tray
+> after the window is closed, and shows a Windows notification for each new alert. The app never decides and acts alone beyond
+> holding a risky download in place and restoring/isolating items it reports. Every guard (registry, schedules, integrity, AI Shield,
+> software check) starts automatically with the agent; each can be stopped in Settings (AI Shield only suggests actions, you press Run). Memory / fileless-malware analysis is parked for FYP 2 in `fyp2/`.
+
+
 Two layers, one direction of data:
 
 ```
@@ -109,12 +116,12 @@ New programs saved to Downloads/Desktop are checked automatically:
 | Isolate (quarantine folder) / release / delete | `backend/src/isolation.rs` | Rust |
 | Read name, version, SHA-256, signature | `backend/src/fileinfo.rs` | Rust |
 | Send details to Python, get the verdict | `backend/src/intel_client.rs` | Rust |
-| Windows popup: Allow or Remove | `backend/src/alert.rs` | Rust |
+| (Removed) The Windows Yes/No popup: decisions are now taken in the Downloads table | `frontend/src/pages/Downloads.jsx` | React |
 | VirusTotal + NVD lookups, verdict | `backend/scan/intel.py` | Python |
 | Downloads page + API key setup | `frontend/src/pages/Downloads.jsx` | React |
 
 Verdicts: **clean** and **vulnerable** (not malware) are saved back where you downloaded them (vulnerable also raises an alert);
-**malware**, **suspicious** and **unverified** stay isolated until you press Allow or Remove (popup or Downloads page).
+**malware**, **suspicious** and **unverified** stay isolated until you press Allow or Remove (in the Downloads table).
 
 **File types watched** (default): exe, dll, msi, msix, appx, scr, com, lnk, jar, ps1, psm1, bat, cmd, vbs, js, sh, bash, zip, 7z, rar, tar, gz, tgz.
 `"*.exe"`, `"*exe"`, `".exe"` and `"exe"` all mean the same. Change the list with `download_extensions` in `backend/config.json`.
@@ -222,3 +229,7 @@ Light = Coral Glow `#FF7F51` + Imperial Blue `#01295F` + Wine Plum `#702632`.
 Free to use and modify, but you must keep the credit to the original authors and say what you changed. There is no warranty,
 and the authors are not responsible for damage, for half-applied updates, or for any backdoor in a modified or third-party copy.
 Read `LICENSE`. (This is a project license, not legal advice; ask a lawyer if you need certainty.)
+
+
+## Trainable agents and datasets
+Three extra networks (registry, file header, traffic window) ship as UNTRAINED `.h5` files and stay idle until you train them: see `TRAINING_DATA.md`. Datasets and the CVE fetch script live in `datasets/` (not packed into the exe).

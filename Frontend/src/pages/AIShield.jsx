@@ -4,17 +4,17 @@ import Button from '../components/Button.jsx'
 import { useToast } from '../components/Feedback.jsx'
 import { Bars } from '../components/Loader.jsx'
 import { clock } from '../format.js'
+import AIShieldCoverage from '../components/AIShieldCoverage.jsx'
 
 const MODES = [
   { id: 'off', label: 'Off', hint: 'Nothing is done by itself. A manual scan still shows what it finds.' },
   { id: 'suggest', label: 'Suggest', hint: 'Verdicts and the fitting action are shown; you press Run now.' },
-  { id: 'auto', label: 'Automatic', hint: 'High-confidence actions run by themselves (Windows core programs are never touched).' },
 ]
 const SCANS = [
   { id: 'realtime', label: 'Realtime', hint: 'Checks your connections every 10 seconds and every new command as it starts.' },
   { id: 'manual', label: 'Manual', hint: 'Nothing is checked by itself. Press Scan now to check everything once.' },
 ]
-const VERDICT_PILL = { ok: 'ok', suspicious: 'warn', malicious: 'critical', worm: 'critical', unknown: 'idle' }
+const VERDICT_PILL = { ok: 'ok', suspicious: 'warn', malicious: 'critical', worm: 'critical', surge: 'critical', scan: 'warn', exfiltration: 'warn', unknown: 'idle' }
 
 function Verdict({ v }) {
   return <span className={`pill ${VERDICT_PILL[v] || 'idle'}`}>{v || 'unknown'}</span>
@@ -107,7 +107,25 @@ export default function AIShield() {
           {net.error && <div className="hint">{net.error}</div>}
           <ul>{(net.reasons || []).map((r, i) => <li key={i}>{r}</li>)}</ul>
         </div>
+        <div className="panel">
+          <div className="panel-head"><h2>Traffic watch (surge, scan, upload)</h2><Verdict v={net.flow?.verdict || 'unknown'} /></div>
+          {net.flow?.reading ? (
+            <div className="hint">
+              in {(net.flow.reading.in_bytes_s / 1e6).toFixed(2)} MB/s · {Math.round(net.flow.reading.in_pkts_s)} pkt/s · out {(net.flow.reading.out_bytes_s / 1e6).toFixed(2)} MB/s · {net.flow.reading.conns} connections from {net.flow.reading.remote_ips} addresses
+            </div>
+          ) : <div className="hint">{net.flow?.rules?.note || 'No reading yet.'}</div>}
+          <ul>{(net.flow?.rules?.fired || []).map((r, i) => <li key={i}>{r}</li>)}</ul>
+          {(net.flow?.advice || []).length > 0 && (
+            <>
+              <b>What to do</b>
+              <ul>{net.flow.advice.map((r, i) => <li key={i}>{r}</li>)}</ul>
+            </>
+          )}
+          <div className="hint">Traffic network (flow_net): {net.deep || 'unknown'}{net.flow?.model?.result ? ` · says ${net.flow.model.result.label} (${Math.round(net.flow.model.result.prob * 100)} %)` : ''}</div>
+        </div>
       </div>
+
+      <AIShieldCoverage />
 
       <div className="panel" style={{ marginBottom: 16 }}>
         <div className="panel-head"><h2>Terminal commands judged by the AI</h2></div>

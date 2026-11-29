@@ -36,14 +36,6 @@ export default function AreaChart({ series, fmt = (v) => v.toFixed(0), max, step
   return (
     <div className="chart" ref={ref} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
       <svg viewBox={`0 0 ${W} ${H}`} role="img">
-        <defs>
-          {series.map((s) => (
-            <linearGradient id={`g-${s.key}`} key={s.key} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor={s.color} stopOpacity=".35" />
-              <stop offset="1" stopColor={s.color} stopOpacity="0" />
-            </linearGradient>
-          ))}
-        </defs>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(top * f)} y2={y(top * f)} stroke="var(--line)" strokeDasharray="3 5" />
@@ -54,7 +46,7 @@ export default function AreaChart({ series, fmt = (v) => v.toFixed(0), max, step
         <text x={W - PAD.r} y={H - 3} textAnchor="end">now</text>
         {series.map((s, k) => (
           <g key={s.key}>
-            <path d={paths[k].area} fill={`url(#g-${s.key})`} />
+            <path d={paths[k].area} fill={s.color} fillOpacity=".12" />
             <path d={paths[k].line} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" />
           </g>
         ))}

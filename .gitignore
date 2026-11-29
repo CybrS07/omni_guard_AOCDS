@@ -17,3 +17,4 @@ dist-desktop/
 !.env.example
 backend/scan/api_keys.py
 backend/scan/vendor/
+backend/scan/rules-src/

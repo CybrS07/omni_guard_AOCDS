@@ -62,6 +62,11 @@ def check_models() -> None:
         sys.exit("[build] models missing: " + ", ".join(missing))
     r = st["report"]
     print(f"[build] PE model (HDF5, {st['size_kb']} KB): test accuracy {round(r['test']['accuracy'] * 100)}%, train/test gap {round(r['train_test_gap'] * 100)} points, {r['fit_check']}")
+    import deepnets
+    for name, d in deepnets.status().items():  # the three .h5 agents must be present and readable (untrained is fine: they stay idle until you train them)
+        if d["present"] and not d["loaded"]:
+            sys.exit(f"[build] models/{d['file']} is broken ({d['error']}). Delete it and run: python ../../datasets/train_all.py")
+        print(f"[build] {d['file']}: " + (f"{d['params']:,} parameters, trained" if d["trained"] else "NOT TRAINED YET: the agent stays off (no dummy file is shipped). Run python ../../datasets/train_all.py first to ship it trained."))
     print("[build] deep-learning models present: sentinel, netshield")
 
 
@@ -139,7 +144,7 @@ def freeze(git_folder: Path | None) -> None:
     args = [
         str(HERE / "run.py"),
         "--name", "soc-scan",
-        "--noconfirm", "--clean", "--onedir",
+        "--noconfirm", "--clean", "--onedir", "--uac-admin",  # the packaged scan service always asks for administrator
         "--distpath", str(HERE / "dist"),
         "--workpath", str(HERE / "build"),
         "--specpath", str(HERE / "build"),
@@ -149,6 +154,7 @@ def freeze(git_folder: Path | None) -> None:
         "--hidden-import", "git",
         "--hidden-import", "server",
         "--hidden-import", "accounts",
+        "--hidden-import", "kev",
         "--hidden-import", "aimodel",
         "--hidden-import", "yara_engine",
         "--hidden-import", "gitsync",
@@ -158,6 +164,10 @@ def freeze(git_folder: Path | None) -> None:
         "--hidden-import", "ai_api",
         "--hidden-import", "ai_common",
         "--hidden-import", "netshield",
+        "--hidden-import", "deepnets",
+        "--hidden-import", "hashdb", "--hidden-import", "admin",
+        "--hidden-import", "flowwatch",
+        "--hidden-import", "psutil",
         "--hidden-import", "sentinel",
         "--hidden-import", "store",
         "--hidden-import", "pemodel",
@@ -194,6 +204,9 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
+    import admin
+
+    admin.require_admin()
     train_model()
     check_rules()
     check_models()

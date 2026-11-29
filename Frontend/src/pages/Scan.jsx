@@ -9,6 +9,7 @@ import { clock } from '../format.js'
 import { copyText } from '../export.js'
 import HiddenScripts from '../components/HiddenScripts.jsx'
 import { MetadataTable } from '../components/ContentReport.jsx'
+import SourceGroups from '../components/SourceGroups.jsx'
 import SoftwarePanel from '../components/SoftwarePanel.jsx'
 
 const TONE = { clean: 'ok', suspicious: 'high', malicious: 'critical' }
@@ -252,28 +253,16 @@ export default function Scan() {
       {job && !running && (
         <div className="panel">
           <div className="panel-head"><h2><Icon name="alertTriangle" size={20} /> Files that need attention</h2></div>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>File</th><th>Type</th><th>Size</th><th>Risk</th><th>Verdict</th></tr></thead>
-              <tbody>
-                {items.map((r) => (
-                  <Fragment key={r.path}>
-                    <tr onClick={() => setOpen(open === r.path ? null : r.path)} style={{ cursor: 'pointer' }}>
-                      <td><b>{r.name}</b><div className="hint mono" style={{ wordBreak: 'break-all' }}>{r.path}</div></td>
-                      <td className="mono">{r.kind}</td>
-                      <td className="nw">{bytes(r.size)}</td>
-                      <td style={{ minWidth: 90 }}><div className={`bar ${r.score >= 60 ? 'critical' : r.score >= 20 ? 'high' : ''}`}><i style={{ width: `${r.score}%` }} /></div></td>
-                      <td><span className={`pill flat ${TONE[r.verdict] || 'info'}`}>{r.verdict}</span></td>
-                    </tr>
-                    {open === r.path && <tr><td colSpan="5" style={{ background: 'var(--inset)' }}><Detail r={r} /></td></tr>}
-                  </Fragment>
-                ))}
-                {items.length === 0 && (
-                  <tr><td colSpan="5" className="empty">{job.scanned ? `Nothing suspicious found in ${job.scanned} files.` : 'No files were found in this folder.'}</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          {items.length ? (
+            <>
+              <p className="hint" style={{ margin: '0 0 10px' }}>
+                Files are grouped by the app or folder they belong to. Anything the agent is at least 96% sure about is already isolated. Allow or remove a whole source with one click.
+              </p>
+              <SourceGroups items={items} renderDetail={(r) => <Detail r={r} />} onChanged={() => {}} />
+            </>
+          ) : (
+            <div className="empty">{job.scanned ? `Nothing suspicious found in ${job.scanned} files.` : 'No files were found in this folder.'}</div>
+          )}
         </div>
       )}
       <SoftwarePanel />

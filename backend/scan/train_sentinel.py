@@ -17,6 +17,7 @@ import csv
 import json
 import random
 import time
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -318,8 +319,36 @@ def read_csv(path: Path):
     rows = []
     with open(path, newline="", encoding="utf-8") as f:
         for rec in csv.DictReader(f):
-            rows.append((int(rec["label"]), "csv", {"key": rec.get("key", ""), "data": rec.get("data", "")}))
+            rows.append((int(rec["label"]), "csv", {"key": rec.get("key", ""), "data": rec.get("data", ""), "source": rec.get("source", "")}))
     return rows
+
+
+def train_real(extra, a, r, out: Path, ben, mal) -> dict:
+    """Real rows only: whole SOURCES (one recorded attack run or log file) are held out for the test, the shipped model is then trained on all rows."""
+    test = [x for x in extra if zlib.crc32(x[2]["source"].encode()) % 5 == 0]
+    train = [x for x in extra if x not in test]
+    Xtr, ytr = to_xy(train)
+    Xte, yte = to_xy(test)
+    rf, xgb = fit(Xtr, ytr, a.seed)
+    held = metrics(rf, xgb, Xte, yte)
+    print(f"REAL data only. train {len(ytr)} rows ({int(ytr.sum())} malicious), test {len(yte)} rows from sources never seen ({int(yte.sum())} malicious): {held}")
+    Xall, yall = to_xy(extra)
+    rf, xgb = fit(Xall, yall, a.seed)
+    export(rf, xgb, out)
+    import importlib
+    ai_common.BUNDLED_DIR, ai_common.SYNCED_DIR = out, out / "_none_"
+    importlib.reload(sentinel)
+    sample = (ben[:20] + mal[:20])
+    probe = to_xy(sample)[0]
+    ref = (rf.predict_proba(probe)[:, 1] + xgb.predict_proba(probe)[:, 1]) / 2
+    got = np.asarray([x["prob"] for x in sentinel.predict_batch([{"key": i[2]["key"], "data": i[2]["data"]} for i in sample])])
+    drift = float(np.abs(ref - got).max())
+    report = {"trained_at": time.time(), "seed": a.seed, "samples": int(len(yall)), "malicious_rows": int(yall.sum()), "data": "REAL registry events only: OTRF Security-Datasets + Splunk attack_data (Sysmon 12/13), CSV",
+              "held_out_sources_test": held, "test_rows": int(len(yte)), "onnx_max_drift": round(drift, 5),
+              "note": "labels are weak: a registry write during a recorded attack run by a script / LOLBin / user-folder program, or to an ATT&CK persistence/evasion key"}
+    ai_common.write_manifest({"sentinel_rf.onnx": report, "sentinel_xgb.onnx": report}, out)
+    print(json.dumps(report, indent=1))
+    return report
 
 
 def main(argv=None) -> dict:
@@ -328,6 +357,7 @@ def main(argv=None) -> dict:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", default=str(ai_common.BUNDLED_DIR))
     ap.add_argument("--extra-csv", action="append", default=[])
+    ap.add_argument("--real-only", action="store_true", help="train and test on the --extra-csv rows only (no generated families)")
     a = ap.parse_args(argv)
     r = random.Random(a.seed)
     out = Path(a.out)
@@ -335,11 +365,18 @@ def main(argv=None) -> dict:
     ben = build(BENIGN, 0, a.per_family, r)
     mal = build(MALICIOUS, 1, a.per_family, r)
     extra = [row for p in a.extra_csv for row in read_csv(Path(p))]
+    if a.real_only:
+        if not extra:
+            raise SystemExit("--real-only needs --extra-csv")
+        return train_real(extra, a, r, Path(a.out), ben, mal)
 
     # 1) honest test: hold out whole families
     fam_b, fam_m = sorted(BENIGN), sorted(MALICIOUS)
     hold = set(r.sample(fam_b, max(3, len(fam_b) // 4))) | set(r.sample(fam_m, max(4, len(fam_m) // 4)))
-    train_rows = [x for x in ben + mal if x[1] not in hold] + extra
+    # real rows: whole SOURCES (one recorded attack run / log file) are held out, so the real-data score is also on runs never seen
+    real_test = [x for x in extra if x[2].get("source") and zlib.crc32(x[2]["source"].encode()) % 5 == 0]
+    extra_train = [x for x in extra if x not in real_test]
+    train_rows = [x for x in ben + mal if x[1] not in hold] + extra_train
     test_rows = [x for x in ben + mal if x[1] in hold]
     Xtr, ytr = to_xy(train_rows)
     Xte, yte = to_xy(test_rows)
@@ -348,6 +385,11 @@ def main(argv=None) -> dict:
     held = metrics(rf, xgb, Xte, yte)
     seen = metrics(rf, xgb, Xtr[seen_idx], ytr[seen_idx])
     print(f"unseen families {sorted(hold)}\n  held-out: {held}\n  in-family (train sample): {seen}")
+    real_held = None
+    if real_test and len({x[0] for x in real_test}) == 2:
+        Xr, yr = to_xy(real_test)
+        real_held = metrics(rf, xgb, Xr, yr)
+        print(f"REAL rows from sources never seen in training ({len(yr)} rows): {real_held}")
 
     # 2) shipped model: all families
     Xall, yall = to_xy(ben + mal + extra)
@@ -364,11 +406,15 @@ def main(argv=None) -> dict:
     print(f"ONNX vs scikit-learn/XGBoost max difference: {drift:.4f}")
     report = {"trained_at": time.time(), "seed": a.seed, "families_benign": len(BENIGN), "families_malicious": len(MALICIOUS), "samples": int(len(yall)),
               "unseen_family_recall": held["recall"], "unseen_family_false_alarm_rate": held["false_alarm_rate"], "unseen_family_accuracy": held["accuracy"],
-              "in_family_accuracy": seen["accuracy"], "unseen_families": sorted(hold), "onnx_max_drift": round(drift, 5), "note": "generated data; add real entries with --extra-csv"}
+              "in_family_accuracy": seen["accuracy"], "unseen_families": sorted(hold), "onnx_max_drift": round(drift, 5), "real_rows": len(extra), "real_held_out_sources": real_held,
+              "note": ("generated families + real registry events (OTRF Security-Datasets, Splunk attack_data)" if extra else "generated data; add real entries with --extra-csv")}
     ai_common.write_manifest({"sentinel_rf.onnx": {**report, "sha256": ai_common.sha256_of(out / "sentinel_rf.onnx")},
                               "sentinel_xgb.onnx": {**report, "sha256": ai_common.sha256_of(out / "sentinel_xgb.onnx")}}, out)
     return report
 
 
 if __name__ == "__main__":
+    import admin
+
+    admin.require_admin()
     main()
