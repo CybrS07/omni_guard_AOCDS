@@ -10,8 +10,8 @@ import { Bars } from '../components/Loader.jsx'
 import StatusPill from '../components/StatusPill.jsx'
 
 export default function Dashboard({ status }) {
-  const { data, error } = usePoll('/metrics?points=120', 1000)
-  const { data: alertData } = usePoll('/alerts', 4000)
+  const { data, error } = usePoll('/metrics?points=120', 500)
+  const { data: alertData } = usePoll('/alerts', 2000)
 
   const good = useRef(null)  // the last complete answer: a single empty sample must not collapse the page (that threw the scroll to the top)
   if (data?.snapshot?.timestamp) good.current = data

@@ -249,6 +249,12 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
         let who = if c.process.is_empty() { "an unknown program".to_string() } else { c.process.clone() };
         let what = format!("{} {} in {}", c.op, if c.value.is_empty() { "a value" } else { &c.value }, c.key);
 
+        if is_update_change(&c) && !bad_result {
+            c.action = "update".into(); // a program moved to a newer version: not an error
+            st.log("access", "INFO", format!("REGISTRY_CHANGE {what} by {who} [{}] -> update to a newer version, no alert", c.process_verdict));
+            reg.push_change(c);
+            continue;
+        }
         if c.op != "deleted" && (bad_result || (third_party_level(&c.process_verdict).is_some() && odd_result)) {
             // A program with no known owner left a startup entry that belongs to nothing.
             let can_undo = reg.auto_revert() && (Store::key_allowed(&c.key) || is_winlogon_like(&c.key));
@@ -269,7 +275,7 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
             }
             c.action = if done.is_empty() { "alerted".into() } else { done.clone() };
             let detail = format!("{who} {what}. New data: {}. {}", short(&c.new), c.reasons.first().cloned().unwrap_or_default());
-            let title = if done == "undone" { "Registry change by an unknown program was undone".to_string() } else { "A program changed a startup entry and nothing owns the result".to_string() };
+            let title = if done == "undone" { "Registry change by an unknown program was undone".to_string() } else if done.starts_with("undo failed") { "Registry value is locked by another program: the change could not be undone".to_string() } else { "A program changed a startup entry and nothing owns the result".to_string() };
             st.alert("registry", "high", title, detail, None, &format!("regchg:{}:{}", c.key, c.value), 600);
             st.log("access", "ALERT", format!("REGISTRY_CHANGE {what} by {who} [{}] -> {}", c.process_verdict, c.action));
             if c.action == "undone" {
@@ -294,6 +300,47 @@ fn handle(st: &Arc<AppState>, events: Vec<RawEvent>) {
     }
 }
 
+
+/// The numbers in a text, in order ("C:\\App\\1.2.10\\a.exe" -> [1, 2, 10]), and the text with every number replaced by '#'.
+fn numbers_and_shape(t: &str) -> (Vec<u64>, String) {
+    let (mut nums, mut shape, mut cur) = (Vec::new(), String::new(), String::new());
+    for ch in t.to_lowercase().chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+            continue;
+        }
+        if !cur.is_empty() {
+            nums.push(cur.parse().unwrap_or(u64::MAX));
+            shape.push('#');
+            cur.clear();
+        }
+        shape.push(ch);
+    }
+    (nums, shape)
+}
+
+/// True when `new` is `old` moved to a newer version: the same text, only the numbers differ, and they went up.
+pub fn is_version_bump(old: &str, new: &str) -> bool {
+    if old.is_empty() || new.is_empty() || old.eq_ignore_ascii_case(new) {
+        return false;
+    }
+    let ((a, sa), (b, sb)) = (numbers_and_shape(old), numbers_and_shape(new));
+    sa == sb && !a.is_empty() && b > a
+}
+
+/// Programs that exist to update or install other programs.
+fn is_updater(process: &str) -> bool {
+    let n = process.rsplit('\\').next().unwrap_or("").to_lowercase();
+    ["update", "updater", "upgrade", "patch", "setup", "install", "msiexec", "trustedinstaller", "wuauclt", "tiworker"].iter().any(|k| n.contains(k))
+}
+
+/// A change made by a verified program while it moves its own entry to a newer version (or while an updater / installer runs).
+/// Such a change is written to the list as "update" and raises no alert. Script hosts and unknown programs never qualify.
+fn is_update_change(c: &Change) -> bool {
+    let verified = matches!(c.process_verdict.as_str(), "software" | "signed" | "trusted" | "official");
+    let updater = is_updater(&c.process) && !matches!(c.process_verdict.as_str(), "script-host" | "unverified");
+    c.op != "deleted" && (verified && is_version_bump(&c.old, &c.new) || updater && (is_version_bump(&c.old, &c.new) || c.old.is_empty() || verified))
+}
 
 /// Regedit is how the user edits the registry by hand: that is allowed.
 fn is_regedit(process: &str) -> bool {
@@ -419,6 +466,23 @@ mod tests {
         }
         assert!(is_regedit("C:\\Windows\\regedit.exe"));
         assert!(!is_regedit("C:\\x\\reg.exe"));
+    }
+
+    #[test]
+    fn newer_version_is_an_update_not_an_error() {
+        assert!(is_version_bump("\"C:\\App\\1.2.9\\a.exe\" /bg", "\"C:\\App\\1.2.10\\a.exe\" /bg"));
+        assert!(!is_version_bump("C:\\App\\2.0\\a.exe", "C:\\App\\1.9\\a.exe"), "going back is not an update");
+        assert!(!is_version_bump("C:\\App\\1.0\\a.exe", "C:\\Temp\\x.exe"), "a different file is not an update");
+        assert!(!is_version_bump("", "C:\\App\\1.0\\a.exe"));
+    }
+
+    #[test]
+    fn scripts_and_unknown_programs_never_count_as_updates() {
+        let mk = |v: &str, p: &str, old: &str, new: &str| Change { process_verdict: v.into(), process: p.into(), old: old.into(), new: new.into(), op: "changed".into(), ..Default::default() };
+        assert!(is_update_change(&mk("software", "C:\\App\\app.exe", "C:\\App\\1.0\\a.exe", "C:\\App\\1.1\\a.exe")));
+        assert!(!is_update_change(&mk("script-host", "C:\\Windows\\System32\\powershell.exe", "C:\\App\\1.0\\a.exe", "C:\\App\\1.1\\a.exe")));
+        assert!(!is_update_change(&mk("unverified", "C:\\Temp\\updater.exe", "C:\\App\\1.0\\a.exe", "C:\\Temp\\evil.exe")));
+        assert!(!is_update_change(&mk("software", "C:\\App\\app.exe", "C:\\App\\a.exe", "C:\\Temp\\evil.exe")));
     }
 
     #[test]

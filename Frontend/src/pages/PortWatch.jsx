@@ -39,7 +39,7 @@ function FlowTable({ rows, warning, onAck, busy }) {
 /** Programs that keep sending data to the internet. "Mark OK" leaves the program running and keeps it under Warning. */
 export default function PortWatch() {
   const toast = useToast()
-  const { data, error, reload } = usePoll('/portwatch', 5000)
+  const { data, error, reload } = usePoll('/portwatch', 2000)
   const [busy, setBusy] = useState('')
 
   const onAck = async (f, ok) => {
@@ -47,6 +47,15 @@ export default function PortWatch() {
     try {
       await api('/portwatch/ack', { method: 'POST', body: { key: f.key, ok } })
       toast(ok ? `${f.process} marked OK. It stays under Warning.` : `${f.process} is back under Alert.`)
+      reload()
+    } catch (e) { toast(e.message, 'err') } finally { setBusy('') }
+  }
+
+  const surge = async (p, action) => {
+    setBusy(`p${p.port}`)
+    try {
+      await api('/portwatch/surge', { method: 'POST', body: { port: p.port, action } })
+      toast(action === 'allow' ? `Port ${p.port} allowed for this surge.` : `Blocking the sources hitting port ${p.port}.`)
       reload()
     } catch (e) { toast(e.message, 'err') } finally { setBusy('') }
   }
@@ -60,6 +69,41 @@ export default function PortWatch() {
     <>
       <div className="page-head">
         <div><h1>Port watch</h1><p>Programs that keep sending data to the internet or reconnect like a heartbeat. Everything is logged (Logs → Recent apps).</p></div>
+      </div>
+
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="panel-head"><h2>Ports on this PC <span className="pill flat critical">{(data.ports || []).filter((p) => p.state === 'surge' || p.state === 'blocked').length}</span></h2></div>
+        {(data.ports || []).length === 0 ? <div className="hint">Learning each port's usual traffic. A surge shows up here.</div> : (
+          <div className="table-wrap"><table>
+            <thead><tr><th>Port</th><th>Program</th><th>State</th><th>New connections / 10 s</th><th>Usual</th><th>Sources</th><th /></tr></thead>
+            <tbody>{data.ports.map((p) => (
+              <tr key={p.port}>
+                <td className="mono">{p.port}</td>
+                <td>{p.process}</td>
+                <td>
+                  <span className={`pill flat ${p.state === 'blocked' ? 'critical' : p.state === 'surge' ? 'warn' : ''}`}>
+                    {p.state === 'blocked' ? `${p.level.toUpperCase()}: ${p.blocked} blocked` : p.state === 'surge' ? 'SURGE' : p.state === 'allowed' ? 'allowed' : 'normal'}
+                  </span>
+                </td>
+                <td className="num">{p.now_10s}{p.peak > p.now_10s ? <span className="hint"> (peak {p.peak})</span> : null}</td>
+                <td className="num">{p.usual_10s}</td>
+                <td className="num">{p.sources}</td>
+                <td className="nw">
+                  {p.state === 'surge' && (
+                    <>
+                      <Button size="sm" disabled={busy === `p${p.port}`} onClick={() => surge(p, 'allow')}>Allow</Button>{' '}
+                      <Button size="sm" variant="danger" disabled={busy === `p${p.port}`} onClick={() => surge(p, 'block')}>Block sources</Button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+        <div className="hint" style={{ marginTop: 10 }}>
+          A port is in SURGE when it gets 25+ new connections in 10 seconds and 5x its own usual rate: you choose Allow or Block. At 100+ (8x usual) it is treated as a DoS, or a DDoS from 10+ addresses,
+          and every public source is blocked in the firewall at once (up to 150 addresses; remove a rule on the Firewall page).
+        </div>
       </div>
 
       <div className="panel" style={{ marginBottom: 16 }}>

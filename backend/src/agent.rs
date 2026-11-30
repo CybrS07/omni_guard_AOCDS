@@ -64,6 +64,7 @@ pub async fn run(shutdown: impl Future<Output = ()> + Send + 'static) {
     crate::regtree::spawn(st.clone());
     crate::schedules::spawn(st.clone());
     crate::aiguard::spawn(st.clone());
+    crate::portsurge::init(st.clone());
     crate::portwatch::spawn(st.clone());
     firewall::spawn_log_watcher(st.clone());
 

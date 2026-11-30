@@ -7,6 +7,7 @@ function actionBadge(action) {
   if (action === 'alerted') return <Badge color="red">Alert</Badge>
   if (action === 'ours') return <Badge color="blue" variant="light">Omni Guard</Badge>
   if (action && action.startsWith('undo failed')) return <Badge color="orange" title={action}>Undo failed</Badge>
+  if (action === 'update') return <Badge color="teal" variant="light">Update</Badge>
   if (action === 'logged') return <Badge color="gray" variant="light">Logged</Badge>
   return <Badge color="gray" variant="light">Allowed</Badge>
 }

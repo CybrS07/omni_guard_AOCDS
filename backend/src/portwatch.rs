@@ -248,7 +248,7 @@ pub fn view() -> Value {
     // alerts first, longest open first
     flows.sort_by(|a, b| (a["state"] == "warning").cmp(&(b["state"] == "warning")).then(b["minutes"].as_f64().partial_cmp(&a["minutes"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)));
     json!({
-        "flows": flows, "closed": g.closed, "watching": g.tracked_total,
+        "ports": crate::portsurge::view(), "flows": flows, "closed": g.closed, "watching": g.tracked_total,
         "limits": { "persist_minutes": PERSIST_SECS / 60.0, "upload_kb_s": UPLOAD_BPS / 1024.0, "upload_share_pct": UPLOAD_SHARE * 100.0, "beacon_connections": BEACON_MIN },
         "note": "Upload volume is measured for the whole PC (Windows gives per-connection byte counts only to a kernel driver). A connection is named only when it stayed open while the PC was uploading, or when it reconnects like a heartbeat.",
     })

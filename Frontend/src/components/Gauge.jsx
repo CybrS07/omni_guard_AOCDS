@@ -10,7 +10,7 @@ export default function Gauge({ value = 0, status = 'normal', label, size = 92 }
       <circle
         cx="50" cy="50" r={r} fill="none" stroke={COLORS[status] || COLORS.normal} strokeWidth="9" strokeLinecap="round"
         strokeDasharray={`${(c * v) / 100} ${c}`} transform="rotate(-90 50 50)"
-        style={{ transition: 'stroke-dasharray .5s, stroke .3s', filter: `drop-shadow(0 0 5px ${COLORS[status] || COLORS.normal})` }}
+        style={{ transition: 'stroke-dasharray .9s linear, stroke .3s' }}
       />
       <text x="50" y="55" textAnchor="middle" fontSize="20" fontWeight="700">{v.toFixed(0)}%</text>
     </svg>

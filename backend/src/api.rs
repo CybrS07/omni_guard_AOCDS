@@ -99,6 +99,7 @@ pub fn router(st: Shared) -> Router {
         .route("/api/registry/open", post(registry_open))
         .route("/api/portwatch", get(portwatch_view))
         .route("/api/portwatch/ack", post(portwatch_ack))
+        .route("/api/portwatch/surge", post(portwatch_surge))
         .route("/api/aiguard", get(aiguard_view))
         .route("/api/aiguard/mode", post(aiguard_mode))
         .route("/api/aiguard/scan-style", post(aiguard_scan_style))
@@ -928,6 +929,23 @@ async fn portwatch_view() -> Json<Value> {
 struct AckBody {
     key: String,
     ok: bool,
+}
+
+#[derive(Deserialize)]
+struct SurgeBody {
+    port: u16,
+    action: String,
+}
+
+/// The person's decision on a port surge: "allow" or "block".
+async fn portwatch_surge(State(st): State<Shared>, h: HeaderMap, Json(b): Json<SurgeBody>) -> ApiResult {
+    let user = who(&h);
+    if b.action == "block" {
+        need_admin(&st)?;
+    }
+    crate::portsurge::decide(b.port, &b.action).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    st.log("access", "WARN", format!("AUDIT user={user} action=PORTSURGE_{} port={}", b.action.to_uppercase(), b.port));
+    Ok(Json(crate::portwatch::view()))
 }
 
 /// "Mark OK" (ok = true) keeps the connection under Warning; ok = false puts it back to Alert.

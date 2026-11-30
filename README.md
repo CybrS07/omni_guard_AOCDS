@@ -244,3 +244,10 @@ the startup entries, Windows services, scheduled tasks and running programs that
 Tick what you want and press **Remove all linked**: programs are stopped, services and tasks removed, registry entries deleted after one restore point
 (undo on the Registry page). Nothing is removed without that press, and files inside the Windows folder are never offered.
 API: `POST /api/threat/links`, `POST /api/threat/remove`.
+
+## Port surge and registry updates (v20)
+- **Port watch > Ports on this PC** (`backend/src/portsurge.rs`): every listening port learns its own usual number of new connections per 10 seconds.
+  25+ in 10 s and 5x usual = SURGE (alert; you press Allow or Block sources). 100+ and 8x usual = DoS, or DDoS from 10+ addresses:
+  every public source is blocked in the firewall at once (max 150 addresses, same safety rails as AI Shield, rules removable on the Firewall page).
+- **Registry changes**: a verified program (or an updater / installer) moving its own entry to a newer version is logged as `Update` and raises no alert.
+  Script hosts, unknown programs and everything else still alert.

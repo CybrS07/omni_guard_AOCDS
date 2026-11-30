@@ -471,6 +471,15 @@ fn analyse_connections(st: &AppState, conns: &[RawConn], pid_name: &HashMap<u32,
     let mut by_ip: HashMap<String, RemoteIp> = HashMap::new();
     let listen_ports: HashSet<u16> = conns.iter().filter(|c| c.state.to_uppercase().starts_with("LISTEN")).map(|c| c.local_port).collect();
     let mut watched: Vec<(String, u16, u16, String, bool, bool, bool)> = Vec::new();
+    // every connection (also half-open ones, which is what a flood looks like) to one of this PC's listening ports
+    let to_listening: Vec<(String, u16, u16, String, bool)> = conns
+        .iter()
+        .filter(|c| {
+            let s = c.state.to_uppercase();
+            (s.starts_with("ESTAB") || s.contains("SYN")) && listen_ports.contains(&c.local_port) && !c.remote_ip.is_empty() && c.remote_ip != "127.0.0.1" && c.remote_ip != "::1" && c.remote_ip != "0.0.0.0"
+        })
+        .map(|c| (c.remote_ip.clone(), c.remote_port, c.local_port, name_of(c.pid), !is_local_ip(&c.remote_ip)))
+        .collect();
 
     for c in conns {
         let is_listen = c.state.to_uppercase().starts_with("LISTEN");
@@ -565,6 +574,8 @@ fn analyse_connections(st: &AppState, conns: &[RawConn], pid_name: &HashMap<u32,
 
     let seen: Vec<crate::netwatch::Seen> = watched.iter().map(|w| crate::netwatch::Seen { remote_ip: &w.0, local_port: w.1, remote_port: w.2, process: &w.3, inbound: w.4, public: w.5, backdoor: w.6 }).collect();
     crate::netwatch::observe(st, &seen);
+    let rows: Vec<crate::portsurge::Obs> = to_listening.iter().map(|w| crate::portsurge::Obs { ip: &w.0, remote_port: w.1, local_port: w.2, process: &w.3, public: w.4 }).collect();
+    crate::portsurge::observe(st, &rows);
 
     let mut remote_ips: Vec<RemoteIp> = by_ip.into_values().filter(|r| !r.ip.is_empty()).collect();
     for r in &remote_ips {
