@@ -22,6 +22,6 @@
     "build:installer": "node scripts/build-installer.cjs"
   },
   "devDependencies": {
-    "concurrently": "^9.0.0"
+    "concurrently": "^10.0.7"
   }
 }
