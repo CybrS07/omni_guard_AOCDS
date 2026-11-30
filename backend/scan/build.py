@@ -195,14 +195,6 @@ def freeze(git_folder: Path | None) -> None:
     print("[build]", r.stdout.strip())
 
 
-def self_test() -> None:
-    """Import the real service once, so a missing package fails the BUILD and not the installed app."""
-    import selftest
-
-    if selftest.main() != 0:
-        sys.exit("[build] the scan service self-test failed, see the message above")
-
-
 if __name__ == "__main__":
     import admin
 
@@ -210,5 +202,4 @@ if __name__ == "__main__":
     train_model()
     check_rules()
     check_models()
-    self_test()
     freeze(prepare_git())

@@ -12,6 +12,7 @@ mod events;
 mod filescan;
 mod fileinfo;
 mod firewall;
+mod folders;
 mod intel_client;
 mod integrity;
 mod isolation;

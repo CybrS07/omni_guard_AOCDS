@@ -191,16 +191,16 @@ The repository must be public for the updater to read releases without a token (
 ## New in this version
 
 - **Sign-in**: username and password (the first account becomes the administrator).
-- **Settings** (one page): setup checklist, services (stop/start each background service and choose which start with the app), watched folders (add/remove), file integrity guard (`backend/src/integrity.rs`), accounts (add, change password, remove), face level, API keys, theme.
+- **Settings** (one page): setup checklist, services (stop/start each background service and choose which start with the app), watched folders (add/remove), file integrity guard (`backend/src/integrity.rs`), accounts (add, change password, remove), API keys, theme.
 - **Traffic watch** (Port watch page, `backend/src/netwatch.rs`): every address the PC talks to, in and out. Each address is compared with its own usual rate; a sudden jump, a backdoor port or several signs together are marked **watch** / **danger** and raise an alert.
-- **Scan > Scan this PC**: installed programs checked against the NVD (vulnerabilities and available patches) plus a sweep of user folders for hidden scripts / known malware.
+- **Scan page**: installed programs checked against the NVD (vulnerabilities and available patches) plus a sweep of user folders for hidden scripts / known malware.
 - **Downloads > Check services**: file hash on VirusTotal, application name + version on the NVD, and a link/domain check (age, registrar, TLS certificate, subdomains from the certificate).
 - **Local AI** (`backend/scan/aimodel.py`, `train_ai.py`): a tiny neural network classifies scripts (benign, downloader, obfuscated, backdoor, persistence, evasion). Weights are stored as int8 (`models/script_clf_int8.npz`, about 0.3 MB), run with plain numpy, nothing leaves the PC. It was trained on generated sample scripts, so treat it as a second opinion next to the rules; retrain from Settings -> Script AI model (on this PC, applied at once) or with `npm run train`; `npm run build:scan` retrains it automatically as a build prerequisite.
 - See `ARCHITECTURE.md` for how every .rs, .py, .js and .jsx file connects.
 - **Firewall > Clear app rules** removes every rule this app created.
 - NVD notice: "This product uses the NVD API but is not endorsed or certified by the NVD." NVD text is shown exactly as published.
 
-**Single file:** `npm run build:exe` builds everything into one portable file, `dist-desktop/OmniGuard-AOCDS-<version>-portable.exe`. Copy it to any Windows PC and double-click it (administrator prompt once). It runs on any 64-bit Windows 10 / 11 PC with nothing installed first (the C runtime, Python, YARA, git and the AI model are inside). It does not run on macOS or Linux: the registry, firewall and audit features are Windows-only. Build on Windows with Node 22, Rust, uv and internet.
+**Install:** `npm run desktop:build` makes one installer (`dist-desktop/Omni Guard AOCDS Setup x.y.z.exe`). Run it, accept the administrator prompt once, and the app starts at every sign-in with its background services.
 
 ## Making the Windows app (exe) and keeping it tied to Git
 

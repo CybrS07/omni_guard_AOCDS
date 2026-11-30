@@ -17,7 +17,6 @@
     "build:scan": "uv run --project backend/scan --with pyinstaller python backend/scan/build.py",
     "desktop:setup": "npm --prefix desktop install",
     "desktop:dev": "concurrently -n app,win -c cyan,magenta \"npm run dev\" \"npm --prefix desktop run dev\"",
-    "build:exe": "node scripts/build-exe.cjs",
     "desktop:build": "npm run desktop:setup && npm run build:ui && npm run build:agent && npm run build:scan && npm --prefix desktop run dist"
   },
   "devDependencies": {

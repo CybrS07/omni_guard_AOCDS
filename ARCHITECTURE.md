@@ -121,7 +121,7 @@ Data on disk (`data_dir`, default `C:\ProgramData\SocMonitor`): `logs/*.txt`, `a
 | `train_ai.py` | Builds the training samples and trains/quantises the model; writes the `.npz`. Run by hand only. | `aimodel.py` |
 | `domaincheck.py` | `/intel/domain`: breaks a link into host and registered domain, asks RDAP for age/registrar/expiry, reads the TLS certificate (validity, issuer, names = subdomains), resolves IPs, optional VirusTotal domain report, and judges. | `intel.py` (keys); called by `CheckServices.jsx` |
 | `run.py` | Entry point for the frozen app. | `server.py` |
-| `build.py` | PyInstaller build: bundles the face weights, `aimodel`, the `.npz`. | used by `npm run build:scan` |
+| `build.py` | PyInstaller build: bundles `aimodel`, the trained models and the rules. | used by `npm run build:scan` |
 
 ---
 
@@ -170,7 +170,6 @@ including the scan-service log (`scan.txt`
 | `settings/Folders.jsx` | agent `/settings`, `/settings/watch-dirs`. |
 | `settings/Integrity.jsx` | agent `/integrity*`. |
 | `settings/Accounts.jsx` | Python `/users*`. |
-| `settings/FaceLevel.jsx` | Python `/health`, `/face/threshold`, `/face/required`. |
 | `NvdNotice.jsx` | The required NVD wording. |
 | `Loader.jsx`, `Button.jsx`, `Icon.jsx`, `Feedback.jsx` (toasts, confirm), `StatusPill.jsx`, `ExportBar.jsx`, `AreaChart.jsx`, `Gauge.jsx` | Presentation only. |
 
@@ -213,7 +212,7 @@ including the scan-service log (`scan.txt`
 3. **Python boot** (`server.py`): load the YARA rules and the int8 classifier
 4. **Open the app.** `main.jsx` mounts `ThemeProvider`, then `ScanGate` (asks Python `/status`: first run creates the admin, otherwise shows the sign-in), then the router and `App.jsx`, which shows the load screen until the agent answers `/api/status`.
 5. **Run.** Pages poll the agent with `usePoll`; sign-in, key storage and lookups go to Python. Monitors in the agent raise alerts (`st.alert`) that land in `alerts.txt` and on the Dashboard; the download guard may also pop a Windows message box.
-6. **Change something.** Settings posts to the agent (`/settings/*`, `/services/set`, `/integrity/*`) or Python (`/users/*`, `/face/*`, `/intel/config`). The agent saves `settings.json`; monitors read the new values on their next loop; Python writes `.env` and users.
+6. **Change something.** Settings posts to the agent (`/settings/*`, `/services/set`, `/integrity/*`) or Python (`/users/*`, `/intel/config`). The agent saves `settings.json`; monitors read the new values on their next loop; Python writes `.env` and users.
 7. **Update.** A push to `main` runs `release.yml`, which tests, builds the installer and publishes a GitHub Release; installed apps download it and ask to restart.
 
-Rule for adding a feature: put the Windows/disk/always-on part in a Rust module and add its route in `api.rs`; put web, face, text or pixel analysis in Python; add the screen in `frontend/src/pages` or a component, calling `api()` for Rust and `scanApi()` for Python; then run `python docs/gen_interactions.py`.
+Rule for adding a feature: put the Windows/disk/always-on part in a Rust module and add its route in `api.rs`; put web, text or pixel analysis in Python; add the screen in `frontend/src/pages` or a component, calling `api()` for Rust and `scanApi()` for Python; then run `python docs/gen_interactions.py`.

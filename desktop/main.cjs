@@ -162,10 +162,8 @@ function stopAll() {
 // Rules: the app checks by itself on the schedule picked in Settings > Updates (50 min, 5 h, 12 h, 2 days, weekly or never;
 // the choice is read from the scan service's sync.json, and the time of the last check is remembered across restarts),
 // a "Check for updates now" button lives in the Help menu, and nothing is installed until you say so.
-// The portable single-file exe cannot replace itself: it tells you a new version exists and you download the new file.
 // No Git address or token is ever asked from the user.
 const FREQUENCY_MINUTES = { '50m': 50, '5h': 300, '12h': 720, '2d': 2880, weekly: 10080, never: 0 }
-const PORTABLE = !!process.env.PORTABLE_EXECUTABLE_FILE   // set by the portable exe wrapper
 
 /** Minutes between automatic checks, from the Settings choice (default 2 days). 0 = never. */
 function checkEveryMinutes(dataDir) {
@@ -203,10 +201,6 @@ function setupUpdates(win, dataDir) {
   autoUpdater.on('update-available', async (info) => {
     manual = false
     if (win.isDestroyed()) return
-    if (PORTABLE) {
-      say(`Version ${info.version} is available`, 'You are using the single-file (portable) app, which cannot replace itself. Download the new file from the project\'s Releases page and run it instead of this one.')
-      return
-    }
     const r = await dialog.showMessageBox(win, {
       type: 'info', buttons: ['Update now', 'Later'], defaultId: 0, cancelId: 1,
       title: 'Update available', message: `Omni Guard AOCDS ${info.version} is available`,

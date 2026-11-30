@@ -81,7 +81,7 @@ The Windows uninstaller runs it automatically (`desktop/build/installer.nsh`).
 ## Starting and building
 - `npm run dev` runs `scripts/dev.cjs` first. It installs the dashboard packages and the Python packages when missing, trains the script model if it is missing, checks that every YARA rule compiles and that Rust (cargo) is present, then starts the dashboard, which starts the Rust agent and the Python scan service. All three share one data folder (`backend/data`, set through `SOC_DATA_DIR`), so the secret token and the hidden ports always match and no request gets an empty 404. While a service is still starting the dashboard shows "still starting" instead of an error.
 - `npm run build:scan` bundles everything the installed app needs: the Python runtime, YARA, GitPython, the trained model, the rules and (Windows) a portable git. The installed app needs no extra download or install.
-- There is no camera or face scan. Sign-in is username and password; the first account is the administrator.
+- Sign-in is username and password; the first account is the administrator.
 
 ## PDF scripts
 - The Rust scan only counts the words `/JavaScript`, `/JS`, `/OpenAction` in the raw bytes (a "marker"). The Python scan (`pdfjs.py`, pypdf) opens the PDF and extracts the real code. A found script is shown under Hidden scripts with its object number, what starts it and, if scrambled, the readable version. If no code is found, the finding says "marker only".
@@ -123,7 +123,7 @@ Two parts, both on the AI Shield page. Each is a second opinion next to YARA, no
 * Net-Shield calls a worm only when it sees the chain "contacted from outside, then fans out on the same port". A program that talks to fewer than 5 machines is never called a scanner. An automatic action needs a second reading 8+ seconds later.
 * Memory scanning (the old "Ghost" module) was removed: reading other programs' memory could freeze them.
 * The registry judge (Sentinel, Random Forest + XGBoost) still runs from the Registry page.
-* Honest numbers: `scan/models/ai_manifest.json` holds the training reports, including results on attack families the model never saw. `pytest backend/scan/tests` re-runs the checks.
+* Honest numbers: `scan/models/ai_manifest.json` holds the training reports, including results on attack families the model never saw.
 
 ## YARA + VirusTotal together
 `filescan.analyze` always runs YARA first (offline), then the hashes and signature, then VirusTotal (hash only) when a key is set. A VirusTotal error (no key, rate limit, offline) is reported as a note and never hides a YARA finding. Tests: `backend/scan/tests/test_yara_virustotal.py`.

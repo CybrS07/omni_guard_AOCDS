@@ -868,8 +868,15 @@ fn describe(kind: &str, key: &str) -> String {
 struct Ctx<'a> {
     be: &'a dyn Backend,
     win: String,
-    installed: &'a [Installed],
     saved: &'a Saved,
+    owners: crate::folders::FolderIndex,  // install folder -> program, binary search
+    trusted: crate::folders::FolderIndex, // folders the user trusts, binary search
+}
+
+fn make_cx<'a>(be: &'a dyn Backend, installed: &'a [Installed], saved: &'a Saved) -> Ctx<'a> {
+    let owners = crate::folders::FolderIndex::new(installed.iter().flat_map(|s| s.live_dirs.iter().map(move |d| (d.clone(), s.name.clone()))));
+    let trusted = crate::folders::FolderIndex::new(saved.trusted_folders.iter().filter(|f| !f.trim().is_empty()).map(|f| (f.clone(), "trusted".to_string())));
+    Ctx { be, win: windir_of(be), saved, owners, trusted }
 }
 
 struct Target {
@@ -918,16 +925,8 @@ fn is_official_path(path: &str, win: &str) -> bool {
 
 /// Find which installed program owns a file, by checking whether it lies in an install folder or matches a name the user gave.
 fn owner_of(path: &str, cx: &Ctx) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
-    for s in cx.installed {
-        for d in &s.live_dirs {
-            if under(path, d) && best.as_ref().map(|b| d.len() > b.0).unwrap_or(true) {
-                best = Some((d.len(), s.name.clone()));
-            }
-        }
-    }
-    if let Some((_, n)) = best {
-        return Some(n);
+    if let Some(n) = cx.owners.owner(path) {
+        return Some(n.to_string());
     }
     let hay = path.to_string();
     cx.saved.known_software.iter().find(|k| !k.trim().is_empty() && hay.contains(&k.trim().to_lowercase())).map(|k| format!("{} (you named it)", k.trim()))
@@ -1016,7 +1015,7 @@ fn classify(raw: &Raw, id: &str, cx: &Ctx, sigs: &HashMap<String, Sig>) -> Verdi
     if t.shown.is_empty() {
         return v("unknown", "", "The entry has no program path.");
     }
-    if cx.saved.trusted_folders.iter().any(|f| !f.trim().is_empty() && under(&t.path, f)) {
+    if cx.trusted.owner(&t.path).is_some() {
         return v("trusted", "your trusted folder", "The file is inside a folder you trust.");
     }
     // Store apps (Teams, Calculator ...): their folder cannot be read without administrator rights, so judge by the package name
@@ -1099,17 +1098,11 @@ pub fn link_entries(list: &mut Vec<Entry>) {
         e.group_kind = k.to_string();
     }
     // 2. leftovers: find the (removed) app whose folder held the file
-    let app_dirs: Vec<(String, String)> = list
-        .iter()
-        .filter(|e| e.kind == "software" && !e.target.is_empty())
-        .map(|e| (norm(&e.target), e.name.clone()))
-        .collect();
+    let app_dirs = crate::folders::FolderIndex::new(list.iter().filter(|e| e.kind == "software" && !e.target.is_empty()).map(|e| (e.target.clone(), e.name.clone())));
     for e in list.iter_mut() {
         if e.verdict == "orphan" && e.kind != "software" {
-            let me = norm(&e.target);
-            let best = app_dirs.iter().filter(|(d, _)| under(&me, d)).max_by_key(|(d, _)| d.len());
-            if let Some((_, name)) = best {
-                e.group = name.clone();
+            if let Some(name) = app_dirs.owner(&e.target).map(str::to_string) {
+                e.group = name;
                 e.group_kind = "app".into();
             }
         }
@@ -1432,7 +1425,7 @@ impl Store {
         let saved = self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let be = &*self.be;
         let installed = make_installed(be, &softs);
-        let cx = Ctx { be, win: windir_of(be), installed: &installed, saved: &saved };
+        let cx = make_cx(be, &installed, &saved);
 
         // signatures for every file that still needs a verdict, in one batch
         let ids: Vec<String> = raws.iter().map(|r| entry_id(r.kind, &r.key, &r.name)).collect();
@@ -1672,7 +1665,7 @@ impl Store {
         let saved = self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let be = &*self.be;
         let installed = make_installed(be, &softs);
-        let cx = Ctx { be, win: windir_of(be), installed: &installed, saved: &saved };
+        let cx = make_cx(be, &installed, &saved);
         let raws: Vec<Raw> = items.iter().map(|(id, cmd)| Raw { kind: "autorun", key: String::new(), name: id.clone(), command: cmd.clone(), soft: None }).collect();
         let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
         let sigs = batch_sigs(&raws, &ids, &cx);

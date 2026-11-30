@@ -5,7 +5,7 @@
     1. stops the Windows service and every Omni Guard process
     2. removes every firewall rule the app made (hidden-port rule + all "SOC-" block rules)
     3. removes the service registration and the app's own registry keys
-    4. deletes the data folders: logs, registry restore points, quarantine (isolation), face/user data,
+    4. deletes the data folders: logs, registry restore points, quarantine (isolation), user data,
        integrity baselines, settings, API token, ports
     5. deletes the notes the app left in your Downloads/Desktop ("*.soc-pending.txt")
     6. deletes the installed program, the updater cache and temp files

@@ -15,7 +15,7 @@ import PortWatch from './pages/PortWatch.jsx'
 import Registry from './pages/Registry.jsx'
 import Settings from './pages/Settings.jsx'
 import System from './pages/System.jsx'
-import ThemeToggle from './theme/ThemeToggle.jsx'
+import { ThemeToggle } from './theme/theme.jsx'
 
 // Every page is in the menu again: Registry, AI Shield and System are back next to the FYP 1 pages (firewall, downloads, port watch).
 const NAV = [

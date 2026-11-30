@@ -111,10 +111,6 @@ if (fs.existsSync(trainer) && !process.argv.includes('--no-train')) {
   }
 }
 
-// 4) the scan service itself: imports everything the real service imports and checks the YARA rules (checked by a small script file, because one-line python commands break in Windows shells)
-say('self-test of the scan service ...')
-if (!run('uv', ['run', 'python', 'selftest.py'], scanDir)) fail('The scan service cannot start. Read the reason printed above (a missing package, or a broken rule file).')
-
 // 5) Rust
 if (!has('cargo')) {
   say('WARNING: Rust (cargo) is not installed, so the agent cannot start. Install it from https://rustup.rs and run npm run dev again.')

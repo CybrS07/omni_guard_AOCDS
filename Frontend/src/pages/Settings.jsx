@@ -13,7 +13,7 @@ import Services from '../components/settings/Services.jsx'
 import AppUpdates from '../components/settings/AppUpdates.jsx'
 import Updates from '../components/settings/Updates.jsx'
 import { scanApi } from '../scan/scanApi.js'
-import ThemeToggle from '../theme/ThemeToggle.jsx'
+import { ThemeToggle } from '../theme/theme.jsx'
 
 function Row({ k, children }) {
   return (

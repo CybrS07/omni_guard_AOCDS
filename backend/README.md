@@ -3,7 +3,7 @@
 | Folder | Program | Language | Port | Role |
 |---|---|---|---|---|
 | `src/` | **Agent** (`soc-agent`) | Rust | <agent port> | Everything that touches Windows or the disk and must run all the time: system metrics, firewall, event log, folder watchers, download guard, file scanner, traffic watch, integrity guard, software inventory, alerts, logs, the JSON API |
-| `scan/` | **Scan + AI service** | Python (FastAPI) | <scan port> | Sign-in (password and optional face), accounts, VirusTotal and NVD lookups, link/domain check, decoding hidden data in pictures and archives, the local int8 script classifier |
+| `scan/` | **Scan + AI service** | Python (FastAPI) | <scan port> | Sign-in (password), accounts, VirusTotal and NVD lookups, link/domain check, decoding hidden data in pictures and archives, the local int8 script classifier |
 
 Both listen on `127.0.0.1` only.
 
