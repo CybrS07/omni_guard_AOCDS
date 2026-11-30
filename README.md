@@ -200,7 +200,7 @@ The repository must be public for the updater to read releases without a token (
 - **Firewall > Clear app rules** removes every rule this app created.
 - NVD notice: "This product uses the NVD API but is not endorsed or certified by the NVD." NVD text is shown exactly as published.
 
-**Install:** `npm run desktop:build` makes one installer (`dist-desktop/Omni Guard AOCDS Setup x.y.z.exe`). Run it, accept the administrator prompt once, and the app starts at every sign-in with its background services.
+**Install:** `npm run build:exe` (or `npm run build:installer`) makes one installer (`dist-desktop/Omni Guard AOCDS Setup x.y.z.exe`). Run it, accept the administrator prompt once, and the app starts at every sign-in with its background services.
 
 ## Making the Windows app (exe) and keeping it tied to Git
 
