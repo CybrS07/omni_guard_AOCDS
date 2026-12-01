@@ -266,7 +266,7 @@ fn round(st: &Arc<AppState>) {
 
 /// Start the thread that fetches the scheduled tasks by itself.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("schedules".into()).spawn(move || run_loop(st)).expect("spawn schedules");
+    crate::util::keep_running("schedules", move || run_loop(st.clone()));
 }
 
 /// First fetch about 20 seconds after start, then every 10 minutes, or right away when the dashboard asks.

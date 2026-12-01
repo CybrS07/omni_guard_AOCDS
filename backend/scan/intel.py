@@ -109,7 +109,7 @@ def keys() -> dict:
     """Order: real environment variable > .env file > key typed on the Downloads page."""
     env, cfg = _dotenv(), _read_json(CFG_FILE, {})
     pick = lambda name, saved: (os.environ.get(name) or env.get(name) or cfg.get(saved, "")).strip()
-    return {"vt": pick("VT_API_KEY", "vt_api_key"), "nvd": pick("NVD_API_KEY", "nvd_api_key")}
+    return {"vt": pick("VT_API_KEY", "vt_api_key"), "nvd": pick("NVD_API_KEY", "nvd_api_key"), "shodan": pick("SHODAN_API_KEY", "shodan_api_key")}
 
 
 def _cache_get(key: str):
@@ -440,6 +440,7 @@ def hashes_update(b: HashUpdateIn):
 class ConfigIn(BaseModel):
     vt_api_key: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_-]*$")
     nvd_api_key: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_-]*$")
+    shodan_api_key: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_-]*$")
 
 
 def _env_target() -> Path:
@@ -481,7 +482,7 @@ def _set_env(name: str, value: str) -> None:
 
 def _status() -> dict:
     k = keys()
-    return {"vt_configured": bool(k["vt"]), "nvd_configured": bool(k["nvd"]), "malware_threshold": MALWARE_AT, "env_file": str(_env_target())}
+    return {"vt_configured": bool(k["vt"]), "nvd_configured": bool(k["nvd"]), "shodan_configured": bool(k["shodan"]), "malware_threshold": MALWARE_AT, "env_file": str(_env_target())}
 
 
 @router.get("/status")
@@ -497,4 +498,60 @@ def config(c: ConfigIn):
             _set_env("VT_API_KEY", c.vt_api_key)
         if c.nvd_api_key is not None:
             _set_env("NVD_API_KEY", c.nvd_api_key)
+        if c.shodan_api_key is not None:
+            _set_env("SHODAN_API_KEY", c.shodan_api_key)
     return _status()
+
+
+# ---------------------------------------------------------------- where is this address? (only when the person asks)
+class IpIn(BaseModel):
+    ip: str = Field(max_length=45)
+
+
+def _public_ip(ip: str):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return None
+    return a if a.is_global else None  # private, loopback, link-local, CGNAT (Tailscale) and reserved ranges are never looked up
+
+
+@router.post("/ip")
+def ip_info(b: IpIn):
+    """Who owns this address and where is it? Shodan host lookup when a Shodan key is set, otherwise Shodan InternetDB (ports) plus a keyless
+    location lookup. Only the address itself is sent, never anything from this PC. Results are kept for 6 hours."""
+    a = _public_ip(b.ip)
+    if a is None:
+        return {"ip": b.ip, "error": "This is a private, local or reserved address: it has no public owner or location."}
+    ip = str(a)
+    ck = f"ip:{ip}"
+    hit = _cache_get(ck)
+    if hit:
+        return {**hit, "cached": True}
+    out = {"ip": ip, "source": "", "org": "", "isp": "", "country": "", "city": "", "lat": None, "lon": None, "ports": [], "hostnames": [], "vulns": [], "note": ""}
+    key = keys()["shodan"]
+    if key:
+        status, d = _http_json(f"https://api.shodan.io/shodan/host/{ip}?key={urllib.parse.quote(key)}", timeout=20)
+        if status == 200 and isinstance(d, dict):
+            out.update(source="Shodan", org=d.get("org") or "", isp=d.get("isp") or "", country=d.get("country_name") or "", city=d.get("city") or "",
+                       lat=d.get("latitude"), lon=d.get("longitude"), ports=sorted(d.get("ports") or [])[:30], hostnames=(d.get("hostnames") or [])[:5],
+                       vulns=sorted(d.get("vulns") or [])[:10])
+        elif status in (401, 403):
+            out["note"] = "Shodan rejected the API key (or your plan has no host lookups); used the free lookups instead."
+        elif status == 404:
+            out["note"] = "Shodan has no record of this address; used the free lookups instead."
+    if not out["source"]:
+        status, g = _http_json(f"https://ipwho.is/{ip}?fields=success,country,city,latitude,longitude,connection", timeout=15)
+        if status == 200 and isinstance(g, dict) and g.get("success"):
+            c = g.get("connection") or {}
+            out.update(source="ipwho.is", org=c.get("org") or "", isp=c.get("isp") or "", country=g.get("country") or "", city=g.get("city") or "", lat=g.get("latitude"), lon=g.get("longitude"))
+        status, i = _http_json(f"https://internetdb.shodan.io/{ip}", timeout=15)
+        if status == 200 and isinstance(i, dict):
+            out.update(ports=sorted(i.get("ports") or [])[:30], hostnames=(i.get("hostnames") or [])[:5], vulns=sorted(i.get("vulns") or [])[:10])
+            out["source"] = (out["source"] + " + Shodan InternetDB").strip(" +")
+    if not out["source"]:
+        out["error"] = "No lookup service could be reached from this PC."
+        return out
+    _cache_put(ck, out)
+    return out

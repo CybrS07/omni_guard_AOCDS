@@ -87,7 +87,7 @@ pub fn parse_addr(s: &str) -> Option<(String, u16)> {
 pub fn is_local_ip(s: &str) -> bool {
     match s.parse::<IpAddr>() {
         Ok(IpAddr::V4(v)) => {
-            v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified()
+            v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 0x40) // 100.64.0.0/10: carrier-grade NAT, Tailscale
         }
         Ok(IpAddr::V6(v)) => {
             let seg = v.segments()[0];
@@ -150,4 +150,19 @@ pub fn port_hint(port: u16) -> &'static str {
         31337 => "classic backdoor port",
         _ => "flagged port",
     }
+}
+
+/// Run a background loop on its own thread. If it panics, the reason is written to the log and the loop starts again after 5 seconds,
+/// so one bad reading never leaves a feature switched off until the next restart. (A loop that returns normally is finished.)
+pub fn keep_running<F: Fn() + Send + 'static>(name: &str, f: F) {
+    let label = name.to_string();
+    let _ = std::thread::Builder::new().name(name.to_string()).spawn(move || loop {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&f)) {
+            Ok(()) => break,
+            Err(_) => {
+                eprintln!("[agent] {label} stopped unexpectedly (panic, see the line above), restarting in 5 seconds");
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    });
 }

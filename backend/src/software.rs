@@ -151,7 +151,7 @@ fn enumerate(demo: bool) -> Vec<Software> {
 
 /// Start the software-check loop in its own background thread.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("software".into()).spawn(move || run(st)).expect("spawn software checker");
+    crate::util::keep_running("software", move || run(st.clone()));
 }
 
 /// Loop forever, running a check round when the user asks or when 30 minutes have passed.

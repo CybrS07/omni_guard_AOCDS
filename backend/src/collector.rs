@@ -35,14 +35,8 @@ struct Slow {
 pub fn spawn(st: Arc<AppState>) {
     let slow = Arc::new(Mutex::new(Slow::default()));
     let s2 = slow.clone();
-    thread::Builder::new()
-        .name("collector-slow".into())
-        .spawn(move || slow_loop(s2))
-        .expect("spawn slow collector");
-    thread::Builder::new()
-        .name("collector-fast".into())
-        .spawn(move || fast_loop(st, slow))
-        .expect("spawn fast collector");
+    crate::util::keep_running("collector-slow", move || slow_loop(s2.clone()));
+    crate::util::keep_running("collector-fast", move || fast_loop(st.clone(), slow.clone()));
 }
 
 // ------------------------------------------------------------------ slow sensors

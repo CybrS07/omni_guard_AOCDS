@@ -64,3 +64,9 @@ Adapting to the user's PC (no retraining needed): the traffic baseline is learne
 * `cve_net.h5`: CVE exploitation likelihood, trained on CVE Program records + the CISA KEV list (`datasets/cve/fetch_kev.py`; records from CVEProject/cvelistV5, fetched with a sparse git clone). Train: `python train_deep.py cve --cve DIR`.
 * Sentinel (RF + XGBoost) is retrained with real registry rows: `python train_sentinel.py --extra-csv real_registry.csv` (columns label,key,data,source); the report now includes a score on real sources held out from training.
 * Still generated, no real data reachable yet: Net-Shield (worm graphs) and the script classifier. Memory/fileless analysis is postponed to FYP 2 (see fyp2/README.md).
+
+## LLNL DMBD (tried in v24, NOT shipped)
+Downloaded gdo168.llnl.gov/data/dmbd (65k detonations, 40k train / 24.7k test, years 2017-23 vs 2024). Registry names in it are anonymised (R123), so only
+registry *activity* could be learned: counts of create-key / write / delete-key / delete-value, distinct keys, distinct processes, busiest process.
+Result on the 2024 test set: ROC AUC 0.79, only 44% of malware found at 2% false alarms; with 1% of real processes malicious, only ~18% of alerts would be right.
+That would break the "alert only when suspicious" rule, so no model was added. The registry watcher keeps its rule-based filter. The data was deleted after the experiment.

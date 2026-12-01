@@ -231,7 +231,7 @@ pub fn confirm_state(age: Option<Duration>) -> Confirm {
 
 /// Starts the background thread.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("aiguard".into()).spawn(move || run_loop(st)).expect("spawn aiguard");
+    crate::util::keep_running("aiguard", move || run_loop(st.clone()));
 }
 
 /// Realtime loop. In manual mode it does nothing: the "Scan now" button calls scan_once instead.

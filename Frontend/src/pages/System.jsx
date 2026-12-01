@@ -1,3 +1,4 @@
+import { Tabs } from '@mantine/core'
 import { useMemo, useState } from 'react'
 import { api, usePoll } from '../api.js'
 import Button from '../components/Button.jsx'
@@ -5,6 +6,54 @@ import { useToast } from '../components/Feedback.jsx'
 import Icon from '../components/Icon.jsx'
 import { Bars } from '../components/Loader.jsx'
 import { fmtBytes, fmtUptime } from '../format.js'
+
+/** The same two lists as lusrmgr.msc: Users (name, full name, description, status, groups) and Groups (name, description, members). */
+function LocalAccounts({ users, groups, fallback }) {
+  if (!users.length && !groups.length) return <div className="hint">Account details are read on Windows. Accounts: {(fallback || []).join(', ') || 'none found'}</div>
+  const short = (m) => m.split('\\').pop().toLowerCase()
+  const groupsOf = (u) => groups.filter((g) => g.Members.some((m) => short(m) === u.Name.toLowerCase())).map((g) => g.Name)
+  const when = (t) => (t ? t.replace('T', ' ') : 'never')
+  return (
+    <Tabs defaultValue="users">
+      <Tabs.List mb="sm">
+        <Tabs.Tab value="users">Users ({users.length})</Tabs.Tab>
+        <Tabs.Tab value="groups">Groups ({groups.length})</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="users">
+        <div className="table-wrap scroll-y" style={{ maxHeight: 320 }}>
+          <table>
+            <thead><tr><th>Name</th><th>Full name</th><th>Description</th><th>Status</th><th>Password</th><th>Last logon</th><th>Member of</th></tr></thead>
+            <tbody>
+              {users.map((u) => (
+                <tr key={u.Name}>
+                  <td><b>{u.Name}</b></td>
+                  <td>{u.FullName}</td>
+                  <td className="muted">{u.Description}</td>
+                  <td><span className={`pill flat ${u.Enabled ? '' : 'warn'}`}>{u.Enabled ? 'Enabled' : 'Disabled'}</span></td>
+                  <td className="muted">{u.PasswordNeverExpires ? 'never expires' : `set ${when(u.PasswordLastSet)}`}</td>
+                  <td className="muted nw">{when(u.LastLogon)}</td>
+                  <td className="muted">{groupsOf(u).join(', ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Tabs.Panel>
+      <Tabs.Panel value="groups">
+        <div className="table-wrap scroll-y" style={{ maxHeight: 320 }}>
+          <table>
+            <thead><tr><th>Name</th><th>Description</th><th>Members</th></tr></thead>
+            <tbody>
+              {groups.map((g) => (
+                <tr key={g.Name}><td><b>{g.Name}</b></td><td className="muted">{g.Description}</td><td className="muted">{g.Members.join(', ')}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Tabs.Panel>
+    </Tabs>
+  )
+}
 
 export default function System() {
   const { data: sys, error } = usePoll('/system', 20000)
@@ -91,10 +140,8 @@ export default function System() {
             </div>
           </div>
           <div className="panel">
-            <h2><Icon name="lock" size={20} /> Local accounts ({sys.accounts.length})</h2>
-            <div className="chip-row scroll-y" style={{ maxHeight: 130 }}>
-              {sys.accounts.map((a) => <span key={a} className="pill flat">{a}</span>)}
-            </div>
+            <h2><Icon name="lock" size={20} /> Local users and groups</h2>
+            <LocalAccounts users={sys.local_users || []} groups={sys.local_groups || []} fallback={sys.accounts} />
           </div>
         </div>
       </div>

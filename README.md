@@ -251,3 +251,32 @@ API: `POST /api/threat/links`, `POST /api/threat/remove`.
   every public source is blocked in the firewall at once (max 150 addresses, same safety rails as AI Shield, rules removable on the Firewall page).
 - **Registry changes**: a verified program (or an updater / installer) moving its own entry to a newer version is logged as `Update` and raises no alert.
   Script hosts, unknown programs and everything else still alert.
+
+## v21: calmer Traffic watch, address lookup, restore-point delete, low memory, GPU
+- **Traffic watch**: browsers and chat apps talking out to one address many times are normal (they only count when extreme, scanning ports or on a backdoor port). 100.64.0.0/10 (Tailscale) is a local address. Every flagged address has **Allow** (saved in `netwatch.json`) next to **Block**.
+- **Where is it?** (Traffic watch and Port watch alerts): owner, ISP, country, city and open ports of a public address. Uses Shodan when `SHODAN_API_KEY` is set (Downloads page > API keys), otherwise the free ipwho.is and Shodan InternetDB. Only the address is sent, only when you press the button. The map is OpenStreetMap, loaded only when you press **Show map**.
+- **Registry > Restore points**: **Delete** one point, or **Delete all but the newest 3**.
+- **Memory**: the dashboard window is destroyed when closed (the tray keeps protecting) and is never created for a sign-in start; Electron heap capped at 160 MB; the agent uses 2 worker threads; the scan service uses 8 worker threads and unloads AI models idle for 5 minutes; ONNX sessions use one thread and no memory arena.
+- **GPU**: on Windows the scan service installs `onnxruntime-directml`, so ONNX models run on any DirectX 12 graphics card (also an external one) and fall back to the CPU if the card refuses a model. `OMNI_DEVICE=cpu` forces the CPU. Training (`npm run train`) already prefers CUDA / DirectML.
+
+## Bell, globe, port limits, restore-point cleanup (v22)
+- **Bell** (top of the sidebar): every notification the agent raised (traffic, port surge / DoS, registry changes, restore points restored or deleted). The number is what you have not seen yet; clicking one opens the page and tab it belongs to (Port watch, Registry > Changes, Registry > Restore points ...).
+- **Globe**: "Where is it?" (Shodan with your key in Settings, free lookups otherwise) now shows an offline globe that spins to the address's longitude / latitude (`components/Globe.jsx`, d3-geo on a canvas, no 3D engine). A blocked DoS / DDoS locates its first sources by itself.
+- **Port limits**: any port in Port watch has **Set limit** (new connections per 10 s). It is kept in `portsurge.json`, works also after Allow, and twice the limit counts as a flood.
+- **Registry**: programs inside the Windows folder are the system's own events and never alert; the watcher keeps going even if one batch of events cannot be judged.
+
+## Keeping the agent running (v23)
+- Every background loop in the agent (`util::keep_running`) is restarted after 5 s if it panics, and the reason goes to `agent-service.log`. Before, one panic switched that feature off until the next restart.
+- The app restarts the agent or the scan service after ANY unexpected stop (after 5 s, then 10, 20 ... 60 s while it keeps failing; a run longer than a minute resets this). Their logs are appended, not overwritten, so the lines before a crash are kept (`<data folder>\logs\agent-service.log`, `scan-service.log`).
+
+## v24
+- Registry watcher: Windows' own bookkeeping (W32Time SecureTime*, last-sync/last-update times) is no longer reported, and a service value that keeps changing is reported at most 3 times. Changes to what a service runs (ImagePath, Start, ServiceDll...) and to startup keys still alert.
+- System tab: "Local accounts" shows Users and Groups like lusrmgr.msc (enabled/disabled, password, last logon, group membership, group members).
+- Registry malware datasets (Mendeley r36fbh274g, PMC12681932, LLNL DMBD): NOT trained. The build sandbox could not download any of them (blocked hosts; the LLNL GitHub repo holds only notebooks, not data; the Mendeley set is synthetic). The registry judge remains the rule-based one; no model from those datasets is shipped.
+
+## v25
+- Registry baseline (synopsis "heuristic baseline"): `backend/src/regbase.rs` counts how often each registry value changes on THIS PC and keeps the counts in `<data>/registry_baseline.json`. A value that changed 5+ times is normal here and is only listed; a new value still alerts; startup keys (Run, Winlogon, IFEO) are never learned.
+- Tests that must pass before shipping weights or rules: `cd backend/scan && python -m pytest tests -q`
+  - `test_false_positives.py`: 10 ordinary registry entries must not be flagged, 5 known attack patterns must be.
+  - `test_git_sync.py`: the update from a git repository against a local repo: good update installs, repeat does nothing, rules that do not compile and a wrong manifest hash are rejected.
+- Not done: memory analysis (FYP2), real-Windows testing, registry model trained on real key names (see TRAINING_DATA.md).

@@ -53,8 +53,10 @@ async function loadPorts() {
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { /* no file yet */ }
   const agent = await pickPort(saved.agent || DEFAULT_PORTS.agent)
   const scan = await pickPort(saved.scan || DEFAULT_PORTS.scan, [agent])
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(file, JSON.stringify({ agent, scan }))
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ agent, scan }))
+  } catch { /* a read-only folder (the installed service's, when building without admin rights): the ports are only used while developing */ }
   return { agent, scan }
 }
 

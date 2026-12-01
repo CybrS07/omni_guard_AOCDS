@@ -88,6 +88,13 @@ def start_background_jobs():
     import yara_engine
     yara_engine.reload()
     start_sync()
+    try:  # least memory: 8 worker threads instead of 40, and models that sit idle for 5 minutes are unloaded
+        import anyio.to_thread
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 8
+        import ai_common
+        ai_common.start_trimmer()
+    except Exception:
+        pass
     from modeltrain import start_first_run
     start_first_run()   # train on this PC in the background (GPU if present, else ~50% CPU)
 

@@ -1,4 +1,5 @@
 import { Alert, Badge, Tabs } from '@mantine/core'
+import { useSearchParams } from 'react-router-dom'
 import { api, usePoll } from '../api.js'
 import Button from '../components/Button.jsx'
 import { useToast } from '../components/Feedback.jsx'
@@ -24,6 +25,7 @@ export default function Registry() {
   // Ask the agent every 4 seconds while the page is open.
   const { data, error, reload } = usePoll('/registry', 4000)
   const toast = useToast()
+  const tab = useSearchParams()[0].get('tab') || 'attention' // the bell opens a notification on its own tab
 
   // Small helper for the three toolbar buttons.
   const post = async (path, okText) => {
@@ -84,7 +86,7 @@ export default function Registry() {
       <GuardCard audit={data.audit} autoRevert={data.auto_revert} onChanged={reload} />
 
       <div className="panel">
-        <Tabs defaultValue="attention">
+        <Tabs key={tab} defaultValue={tab}>
           <Tabs.List mb="md">
             <Tabs.Tab value="attention">Needs attention ({attention.length})</Tabs.Tab>
             <Tabs.Tab value="map">Map list ({(data.map || []).length})</Tabs.Tab>

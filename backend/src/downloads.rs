@@ -256,7 +256,7 @@ pub fn spawn(st: Arc<AppState>) {
             _ => {} // waiting items are decided in the Downloads table, there is no popup
         }
     }
-    thread::Builder::new().name("downloads".into()).spawn(move || watch_loop(st)).expect("spawn downloads watcher");
+    crate::util::keep_running("downloads", move || watch_loop(st.clone()));
 }
 
 /// Checks the watched folders every 3 seconds and starts the pipeline for files that have finished downloading.

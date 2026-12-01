@@ -23,11 +23,12 @@ import sun from 'react-useanimations/lib/sun'
 import moon from 'react-useanimations/lib/moon'
 import box from 'react-useanimations/lib/box'
 import download from 'react-useanimations/lib/download'
+import bell from 'react-useanimations/lib/notification'
 
 // useAnimations icons: https://useanimations.com/#icons
 // Each icon plays its own built-in interaction (hover / click / loop).
 const ICONS = {
-  activity, layout, shield, fileText, cpu, wifi, globe, terminal, database, alertTriangle,
+  bell, activity, layout, shield, fileText, cpu, wifi, globe, terminal, database, alertTriangle,
   plusCircle, trash, refresh, lock, radio, check, loading, server, power, folder, sun, moon, box, download,
 }
 

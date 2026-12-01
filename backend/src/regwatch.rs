@@ -185,11 +185,21 @@ fn judge_process(reg: &Store, process: &str) -> (String, String) {
     if process.is_empty() {
         return ("unverified".into(), String::new());
     }
+    if in_windows_folder(process) {
+        return ("official".into(), "Windows".into()); // the system's own programs never raise an alert
+    }
     let j = reg.judge(&[("proc".to_string(), format!("\"{process}\""))]);
     match j.first() {
         Some(x) if matches!(x.verdict.as_str(), "official" | "software" | "signed" | "trusted") => (x.verdict.clone(), x.owner.clone()),
         _ => ("unverified".into(), String::new()),
     }
+}
+
+/// A program that lives in the Windows folder (script hosts were already handled before this is asked).
+fn in_windows_folder(process: &str) -> bool {
+    let win = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase().replace('/', "\\");
+    let p = process.to_lowercase().replace('/', "\\");
+    p.starts_with(&format!("{win}\\")) || p.starts_with("c:\\windows\\")
 }
 
 /// Does this value type allow an automatic undo? Only plain text values can be written back safely.
@@ -397,7 +407,7 @@ fn short(s: &str) -> String {
 
 /// Start the thread that watches for registry changes.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("regwatch".into()).spawn(move || watch_loop(st)).expect("spawn registry watcher");
+    crate::util::keep_running("regwatch", move || watch_loop(st.clone()));
 }
 
 /// Every few seconds: make sure auditing is on, then read and handle new events.
@@ -443,7 +453,10 @@ fn watch_loop(st: Arc<AppState>) {
         // oldest first, so "created" is handled before "modified"
         let mut fresh = fresh;
         fresh.sort_by_key(|e| e.record_id);
-        handle(&st, fresh);
+        // a crash while judging one batch must never stop the watching
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&st, fresh))).is_err() {
+            st.log("access", "WARN", "REGISTRY_WATCH a batch of events could not be judged; watching goes on".to_string());
+        }
     }
 }
 
@@ -466,6 +479,13 @@ mod tests {
         }
         assert!(is_regedit("C:\\Windows\\regedit.exe"));
         assert!(!is_regedit("C:\\x\\reg.exe"));
+    }
+
+    #[test]
+    fn windows_own_programs_are_system_events() {
+        assert!(in_windows_folder("C:\\Windows\\System32\\svchost.exe"));
+        assert!(!in_windows_folder("C:\\Users\\a\\AppData\\evil.exe"));
+        assert!(!in_windows_folder("C:\\Windows.old\\x.exe"));
     }
 
     #[test]

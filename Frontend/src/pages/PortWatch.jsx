@@ -4,6 +4,7 @@ import Button from '../components/Button.jsx'
 import { useToast } from '../components/Feedback.jsx'
 import { Bars } from '../components/Loader.jsx'
 import { clock } from '../format.js'
+import IpWhere from '../components/IpWhere.jsx'
 import TrafficWatch from '../components/TrafficWatch.jsx'
 
 function FlowTable({ rows, warning, onAck, busy }) {
@@ -16,7 +17,7 @@ function FlowTable({ rows, warning, onAck, busy }) {
           {rows.map((f) => (
             <tr key={f.key}>
               <td>{f.process} <span className="muted mono">pid {f.pid}</span></td>
-              <td className="mono">{f.remote}</td>
+              <td className="mono">{f.remote}{!warning && <div style={{ marginTop: 6 }}><IpWhere ip={f.remote.replace(/^\[|\]?:\d+$/g, '')} /></div>}</td>
               <td className="nw">{f.minutes} min<div className="hint">since {clock(f.since)}</div></td>
               <td>
                 {f.reasons.map((r) => <div key={r}>{r}</div>)}
@@ -60,6 +61,17 @@ export default function PortWatch() {
     } catch (e) { toast(e.message, 'err') } finally { setBusy('') }
   }
 
+  const setLimit = async (p) => {
+    const v = window.prompt(`Alert on port ${p.port} from how many new connections per 10 seconds? (empty or 0 = automatic)`, p.custom || '')
+    if (v === null) return
+    setBusy(`p${p.port}`)
+    try {
+      await api('/portwatch/surge', { method: 'POST', body: { port: p.port, action: 'custom', value: Math.max(0, parseInt(v, 10) || 0) } })
+      toast(v && parseInt(v, 10) > 0 ? `Port ${p.port}: alert from ${parseInt(v, 10)} new connections / 10 s.` : `Port ${p.port} is back to automatic.`)
+      reload()
+    } catch (e) { toast(e.message, 'err') } finally { setBusy('') }
+  }
+
   if (error && !data) return <div className="empty">{error.message}</div>
   if (!data) return <div className="empty"><Bars /></div>
   const byAge = (a, b) => (a.since - b.since) || String(a.key).localeCompare(String(b.key))  // fixed order: rows never swap places between updates
@@ -89,6 +101,7 @@ export default function PortWatch() {
                 <td className="num">{p.usual_10s}</td>
                 <td className="num">{p.sources}</td>
                 <td className="nw">
+                  <Button size="sm" disabled={busy === `p${p.port}`} onClick={() => setLimit(p)}>{p.custom ? `Limit ${p.custom}` : 'Set limit'}</Button>{' '}
                   {p.state === 'surge' && (
                     <>
                       <Button size="sm" disabled={busy === `p${p.port}`} onClick={() => surge(p, 'allow')}>Allow</Button>{' '}
@@ -100,8 +113,17 @@ export default function PortWatch() {
             ))}</tbody>
           </table></div>
         )}
+        {(data.ports || []).filter((p) => p.state === 'blocked').map((p) => (
+          <div key={`w${p.port}`} className="panel" style={{ marginTop: 12 }}>
+            <b>Where the {p.level.toUpperCase()} on port {p.port} came from</b>
+            <div className="hint">The first blocked addresses are located through Shodan (key in Settings; only the address is sent).</div>
+            <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginTop: 8 }}>
+              {(p.blocked_ips || []).slice(0, 3).map((ip) => <div key={ip}><span className="mono">{ip}</span><IpWhere ip={ip} auto /></div>)}
+            </div>
+          </div>
+        ))}
         <div className="hint" style={{ marginTop: 10 }}>
-          A port is in SURGE when it gets 25+ new connections in 10 seconds and 5x its own usual rate: you choose Allow or Block. At 100+ (8x usual) it is treated as a DoS, or a DDoS from 10+ addresses,
+          A port is in SURGE when it gets 25+ new connections in 10 seconds and 5x its own usual rate: you choose Allow or Block (and you can set your own limit for any port, also after Allow). At 100+ (8x usual) it is treated as a DoS, or a DDoS from 10+ addresses,
           and every public source is blocked in the firewall at once (up to 150 addresses; remove a rule on the Firewall page).
         </div>
       </div>

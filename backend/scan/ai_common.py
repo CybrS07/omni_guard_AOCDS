@@ -63,15 +63,65 @@ def write_manifest(update: dict, folder: Path = BUNDLED_DIR) -> None:
     (folder / MANIFEST).write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
 
 
+def device_choice() -> str:
+    """OMNI_DEVICE = auto (default: the graphics card when one can be used, otherwise the CPU) | gpu | cpu."""
+    v = os.environ.get("OMNI_DEVICE", "auto").strip().lower()
+    return v if v in ("auto", "gpu", "cpu") else "auto"
+
+
+def _providers() -> list[str]:
+    """Execution providers in order of preference. DirectML (Windows, any DirectX 12 card, also an external one) or CUDA when installed."""
+    have = ort.get_available_providers() if ort is not None else []
+    gpu = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider") if p in have]
+    return (gpu if device_choice() != "cpu" else []) + ["CPUExecutionProvider"]
+
+
 def _session(path: Path):
     if ort is None:
         raise RuntimeError("onnxruntime is not installed")
     so = ort.SessionOptions()
-    # same rule as the rest of the app: background AI work may use at most half of the cores
-    so.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    # least memory: one thread, no memory arena or pattern cache (these networks are tiny, so nothing is lost)
+    so.intra_op_num_threads = 1
     so.inter_op_num_threads = 1
+    so.enable_cpu_mem_arena = False
+    so.enable_mem_pattern = False
+    so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     so.log_severity_level = 3
-    return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+    provs = _providers()
+    try:
+        return ort.InferenceSession(str(path), so, providers=provs)
+    except Exception:
+        if provs == ["CPUExecutionProvider"]:
+            raise
+        return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])  # the card or driver refused this model: use the CPU
+
+
+_MODELS: list = []                      # every OnnxModel, so idle ones can be unloaded
+IDLE_UNLOAD_S = 300                     # a model not used for 5 minutes gives its memory back; the next call reloads it
+
+
+def unload_idle(now: Optional[float] = None) -> int:
+    """Drop the loaded session of every model that has been idle for IDLE_UNLOAD_S. Returns how many were unloaded."""
+    now = time.time() if now is None else now
+    n = 0
+    for m in list(_MODELS):
+        with m._lock:
+            if m._sess is not None and now - m.last_used > IDLE_UNLOAD_S:
+                m._sess = None
+                n += 1
+    return n
+
+
+def start_trimmer() -> None:
+    """Background thread that calls unload_idle every minute (started once by the server)."""
+    def loop():
+        while True:
+            time.sleep(60)
+            try:
+                unload_idle()
+            except Exception:
+                pass
+    threading.Thread(target=loop, name="model-trimmer", daemon=True).start()
 
 
 class OnnxModel:
@@ -85,6 +135,8 @@ class OnnxModel:
         self.last_ms = 0.0
         self.avg_ms = 0.0
         self.runs = 0
+        self.last_used = time.time()
+        _MODELS.append(self)
 
     def path(self) -> Path:
         synced = SYNCED_DIR / self.filename
@@ -103,6 +155,7 @@ class OnnxModel:
 
     def run(self, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
         sess = self.session()
+        self.last_used = time.time()
         t0 = time.perf_counter()
         out = sess.run(None, feeds)
         self.last_ms = (time.perf_counter() - t0) * 1000.0
@@ -123,7 +176,8 @@ class OnnxModel:
         p = self.path()
         info = {"file": self.filename, "present": p.exists(), "source": "synced" if p.parent == SYNCED_DIR else "shipped",
                 "size_kb": round(p.stat().st_size / 1024, 1) if p.exists() else 0, "runs": self.runs,
-                "avg_ms": round(self.avg_ms, 2), "last_ms": round(self.last_ms, 2), "error": self.error}
+                "avg_ms": round(self.avg_ms, 2), "last_ms": round(self.last_ms, 2), "error": self.error,
+                "loaded": self._sess is not None, "device": self._sess.get_providers()[0].replace("ExecutionProvider", "") if self._sess is not None else device_choice()}
         info["within_budget"] = (self.avg_ms or 0) < LATENCY_BUDGET_MS
         return info
 

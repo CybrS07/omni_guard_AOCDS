@@ -12,15 +12,9 @@ use std::time::Duration;
 /// Start the background watchers: folder permission checks, plus the Windows Security log reader on Windows.
 pub fn spawn(st: Arc<AppState>) {
     let a = st.clone();
-    thread::Builder::new()
-        .name("acl-watch".into())
-        .spawn(move || acl_loop(a))
-        .expect("spawn acl watcher");
+    crate::util::keep_running("acl-watch", move || acl_loop(a.clone()));
     if cfg!(windows) {
-        thread::Builder::new()
-            .name("eventlog".into())
-            .spawn(move || eventlog_loop(st))
-            .expect("spawn event log watcher");
+        crate::util::keep_running("eventlog", move || eventlog_loop(st.clone()));
     }
 }
 

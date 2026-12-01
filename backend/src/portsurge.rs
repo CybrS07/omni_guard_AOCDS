@@ -3,6 +3,7 @@
 //! Every sweep of the connection table gives the new connections to each LISTENING port (including half-open ones, which is
 //! what a flood looks like). A port keeps its own usual rate (new connections per 10 seconds, learned while it was calm).
 //!
+//!   A person can set a CUSTOM limit for a port (also after pressing Allow): then SURGE starts at that number, and DOS at twice that number.
 //!   SURGE  >= 25 new connections in 10 s and >= 5 times its usual   -> alert, the person decides: Allow or Block sources
 //!   DOS    >= 100 in 10 s and >= 8 times its usual, from 1 to 9 addresses     -> the public sources are blocked at once
 //!   DDOS   the same from 10 or more addresses                                 -> the public sources are blocked at once
@@ -59,20 +60,43 @@ struct Port {
     blocked: Vec<String>,   // addresses blocked for this port
 }
 
+static CUSTOM: Mutex<Option<HashMap<u16, usize>>> = Mutex::new(None); // limits the person set, saved in <data_dir>/portsurge.json
+static FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
 static APP: OnceLock<Arc<AppState>> = OnceLock::new(); // the blocking thread needs the shared state
 
 /// Remember the shared state (called once at start-up).
 pub fn init(st: Arc<AppState>) {
+    let f = std::path::Path::new(&st.cfg.data_dir).join("portsurge.json");
+    let m: HashMap<u16, usize> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<HashMap<String, usize>>(&t).ok()).map(|m| m.into_iter().filter_map(|(k, v)| k.parse().ok().map(|k| (k, v))).collect()).unwrap_or_default();
+    *CUSTOM.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+    let _ = FILE.set(f);
     let _ = APP.set(st);
+}
+
+fn custom_of(port: u16) -> Option<usize> {
+    CUSTOM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&port).copied())
+}
+
+fn set_custom(port: u16, v: usize) {
+    let mut g = CUSTOM.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if v == 0 { m.remove(&port); } else { m.insert(port, v); }
+    if let Some(f) = FILE.get() {
+        let out: HashMap<String, usize> = m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let _ = std::fs::write(f, serde_json::to_string(&out).unwrap_or_default());
+    }
 }
 
 static PORTS: Mutex<Option<HashMap<u16, Port>>> = Mutex::new(None);
 
 /// Pure judgement from the number of new connections in the window, the distinct sources and the port's usual rate.
-pub fn judge(count: usize, sources: usize, base: f64) -> Level {
+pub fn judge(count: usize, sources: usize, base: f64, custom: Option<usize>) -> Level {
     let usual = base.max(2.0);
-    if count >= DOS_MIN && count as f64 >= DOS_X * usual {
+    let dos_min = custom.map(|c| DOS_MIN.max(c * 2)).unwrap_or(DOS_MIN);
+    if count >= dos_min && count as f64 >= DOS_X * usual {
         if sources >= DDOS_SOURCES { Level::Ddos } else { Level::Dos }
+    } else if let Some(c) = custom {
+        if count >= c { Level::Surge } else { Level::Normal }
     } else if count >= SURGE_MIN && count as f64 >= SURGE_X * usual {
         Level::Surge
     } else {
@@ -106,7 +130,7 @@ pub fn observe(st: &AppState, rows: &[Obs]) {
             }
             let count = p.events.len();
             let srcs: HashSet<&String> = p.events.iter().map(|e| &e.1).collect();
-            let level = judge(count, srcs.len(), p.base);
+            let level = judge(count, srcs.len(), p.base, custom_of(*port));
             p.peak = p.peak.max(count);
             if level == Level::Normal {
                 // learn the usual rate only while calm, once every window
@@ -180,7 +204,15 @@ fn block_sources(port: u16, ips: Vec<String>) {
 }
 
 /// The person's choice for a surge on one port: "allow" (stop alerting for this episode) or "block" (block the current sources).
-pub fn decide(port: u16, action: &str) -> Result<(), String> {
+pub fn decide(port: u16, action: &str, value: usize) -> Result<(), String> {
+    if action == "custom" {
+        set_custom(port, value);
+        if let Some(p) = PORTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.get_mut(&port)) {
+            p.allowed = false; // the new limit decides from now on
+            p.level = None;
+        }
+        return Ok(());
+    }
     let ips: Vec<String> = {
         let mut g = PORTS.lock().unwrap_or_else(|e| e.into_inner());
         let p = g.as_mut().and_then(|m| m.get_mut(&port)).ok_or("this port has no surge to decide on")?;
@@ -218,7 +250,7 @@ pub fn view() -> Value {
             json!({
                 "port": port, "process": p.process, "state": state, "level": p.level.map(|l| format!("{l:?}").to_lowercase()).unwrap_or_else(|| "normal".into()),
                 "now_10s": p.events.len(), "usual_10s": (p.base * 10.0).round() / 10.0, "sources": srcs.len(), "peak": p.peak,
-                "since": p.since, "blocked": p.blocked.len(), "blocked_ips": p.blocked.iter().take(20).collect::<Vec<_>>(),
+                "custom": custom_of(*port), "since": p.since, "blocked": p.blocked.len(), "blocked_ips": p.blocked.iter().take(20).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -234,20 +266,27 @@ mod tests {
 
     #[test]
     fn quiet_port_is_normal() {
-        assert_eq!(judge(3, 2, 2.0), Level::Normal);
-        assert_eq!(judge(24, 5, 1.0), Level::Normal, "below the minimum");
+        assert_eq!(judge(3, 2, 2.0, None), Level::Normal);
+        assert_eq!(judge(24, 5, 1.0, None), Level::Normal, "below the minimum");
     }
 
     #[test]
     fn unusual_burst_is_a_surge() {
-        assert_eq!(judge(40, 3, 2.0), Level::Surge);
-        assert_eq!(judge(40, 3, 20.0), Level::Normal, "a busy port is allowed to be busy");
+        assert_eq!(judge(40, 3, 2.0, None), Level::Surge);
+        assert_eq!(judge(40, 3, 20.0, None), Level::Normal, "a busy port is allowed to be busy");
+    }
+
+    #[test]
+    fn custom_limit_replaces_the_automatic_rule() {
+        assert_eq!(judge(60, 3, 20.0, Some(50)), Level::Surge, "a busy port, but the person wants an alert from 50");
+        assert_eq!(judge(40, 3, 2.0, Some(500)), Level::Normal, "the person allows up to 500");
+        assert_eq!(judge(1200, 3, 2.0, Some(500)), Level::Dos, "twice the custom limit is still a flood");
     }
 
     #[test]
     fn flood_is_dos_or_ddos_by_source_count() {
-        assert_eq!(judge(300, 2, 3.0), Level::Dos);
-        assert_eq!(judge(300, 40, 3.0), Level::Ddos);
-        assert_eq!(judge(100, 50, 20.0), Level::Surge, "100 is not 8x a usual of 20");
+        assert_eq!(judge(300, 2, 3.0, None), Level::Dos);
+        assert_eq!(judge(300, 40, 3.0, None), Level::Ddos);
+        assert_eq!(judge(100, 50, 20.0, None), Level::Surge, "100 is not 8x a usual of 20");
     }
 }

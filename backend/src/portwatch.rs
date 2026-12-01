@@ -106,13 +106,13 @@ fn judge(age_secs: f64, up_share: f64, starts: &[f64]) -> (Vec<String>, Option<(
 
 /// Starts the background thread.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("portwatch".into()).spawn(move || loop {
+    crate::util::keep_running("portwatch", move || loop {
         thread::sleep(POLL); // wait between readings
         if crate::settings::enabled("portwatch") {
             tick(&st); // one reading
             crate::settings::beat("portwatch"); // tell the Settings page this module is alive
         }
-    }).expect("spawn portwatch");
+    });
 }
 
 /// One reading of the connection table.

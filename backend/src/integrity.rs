@@ -270,9 +270,7 @@ fn diff(base: &BTreeMap<String, Fp>, now: &BTreeMap<String, Fp>) -> Vec<(String,
 
 /// Starts the background integrity thread: every 20 seconds it checks watched files, and every 10 minutes it hashes everything again.
 pub fn spawn(st: Arc<AppState>) {
-    std::thread::Builder::new()
-        .name("integrity".into())
-        .spawn(move || loop {
+    crate::util::keep_running("integrity", move || loop {
             std::thread::sleep(QUICK_EVERY);
             if !crate::settings::enabled("integrity") {
                 continue;
@@ -288,6 +286,5 @@ pub fn spawn(st: Arc<AppState>) {
             };
             st.integrity.check_all(&st, full);
             crate::settings::beat("integrity");
-        })
-        .expect("spawn integrity guard");
+        });
 }

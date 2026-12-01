@@ -62,12 +62,7 @@
       "include": "build/installer.nsh",
       "uninstallDisplayName": "Omni Guard AOCDS"
     },
-    "publish": [
-      {
-        "provider": "github",
-        "releaseType": "release"
-      }
-    ]
+    "publish": null
   },
   "dependencies": {
     "electron-updater": "^6.3.9"

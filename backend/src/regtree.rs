@@ -51,6 +51,39 @@ const SENSITIVE: &[&str] = &[
     "\\explorer\\shell folders", "\\control\\terminal server", "\\software\\policies", "\\browser helper objects", "\\appcertdlls",
 ];
 
+/// In a service's key only these values decide what runs and as whom; every other value (settings, time stamps, counters) is Windows' own bookkeeping.
+const SERVICE_VALUES: &[&str] = &["imagepath", "start", "type", "objectname", "servicedll", "failurecommand", "servicemain", "group", "dependonservice"];
+/// Values that Windows rewrites by itself all the time (clock sync, counters): never an alert, never listed.
+const VOLATILE_VALUES: &[&str] = &["securetimelow", "securetimehigh", "securetimeconfidence", "securetimeestimated", "securetimeprecise", "lastknowngoodtime", "lastsynctime", "lastupdatetime", "lastchecktime"];
+
+/// How often one service value may change before it is treated as Windows' own churn (alerts stop, the change is still listed).
+const CHURN_LIMIT: u32 = 3;
+
+/// Does this change in a sensitive place deserve an alert?
+/// Inside a service key only the values that decide what runs count, or a whole new / removed service.
+pub fn alert_worthy(d: &Delta, churn: &mut HashMap<String, u32>) -> bool {
+    let key = d.key.to_lowercase();
+    let value = d.value.to_lowercase();
+    if VOLATILE_VALUES.contains(&value.as_str()) {
+        return false;
+    }
+    if let Some(rest) = key.split("\\services\\").nth(1) {
+        let whole_service = !rest.contains('\\') && value.is_empty(); // a service key itself created or deleted
+        if !whole_service && !SERVICE_VALUES.contains(&value.as_str()) {
+            return false;
+        }
+        let n = churn.entry(format!("{key}|{value}")).or_insert(0);
+        *n += 1;
+        if *n > CHURN_LIMIT {
+            return false;
+        }
+    }
+    true
+}
+
+static BASELINE: std::sync::Mutex<Option<crate::regbase::Baseline>> = std::sync::Mutex::new(None);
+static CHURN: std::sync::Mutex<Option<HashMap<String, u32>>> = std::sync::Mutex::new(None);
+
 /// Places that change all the time and mean nothing (recent files, caches, device lists). Their changes are not listed.
 const NOISE: &[&str] = &[
     "\\userassist", "\\recentdocs", "\\mru", "\\bagmru", "\\shellbags", "\\muicache", "\\appcompatcache", "\\compatibility assistant",
@@ -274,7 +307,26 @@ fn short(s: &str) -> String {
 
 /// Turn the differences of one walk into list entries and alerts.
 fn report(st: &Arc<AppState>, deltas: Vec<Delta>) {
-    let deltas: Vec<Delta> = deltas.into_iter().filter(|d| d.sensitive || !is_noise(&d.key)).collect();
+    let mut deltas: Vec<Delta> = deltas.into_iter().filter(|d| d.sensitive || !is_noise(&d.key)).collect();
+    {
+        let mut g = CHURN.lock().unwrap_or_else(|e| e.into_inner());
+        let churn = g.get_or_insert_with(HashMap::new);
+        for d in deltas.iter_mut().filter(|d| d.sensitive) {
+            d.sensitive = alert_worthy(d, churn); // Windows' own bookkeeping becomes a plain listed change
+        }
+    }
+    deltas.retain(|d| !VOLATILE_VALUES.contains(&d.value.to_lowercase().as_str()));
+    {   // what this PC does all the time is normal here (startup keys are never learned)
+        let mut g = BASELINE.lock().unwrap_or_else(|e| e.into_inner());
+        let base = g.get_or_insert_with(|| crate::regbase::Baseline::load(&st.cfg.data_dir));
+        for d in deltas.iter_mut() {
+            let before = base.seen(&d.key, &d.value);
+            if d.sensitive && !is_autorun(&d.key) && crate::regbase::Baseline::is_normal(before) {
+                d.sensitive = false;
+            }
+        }
+        base.save();
+    }
     if deltas.is_empty() {
         return;
     }
@@ -423,7 +475,7 @@ mod real {
 
 /// Start the thread that walks the registry.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("regtree".into()).spawn(move || watch_loop(st)).expect("spawn registry tree watcher");
+    crate::util::keep_running("regtree", move || watch_loop(st.clone()));
 }
 
 #[cfg(windows)]
@@ -531,5 +583,36 @@ mod tests {
         assert!(is_sensitive("HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\Paths"));
         assert!(is_noise("HKU\\S-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{GUID}"));
         assert!(!is_noise("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"));
+    }
+
+    fn delta(key: &str, value: &str) -> Delta {
+        Delta { key: key.into(), op: "set".into(), value: value.into(), old: String::new(), new: String::new(), sensitive: true }
+    }
+
+    #[test]
+    fn windows_time_bookkeeping_is_not_an_alert() {
+        let mut c = HashMap::new();
+        assert!(!alert_worthy(&delta("HKLM\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\SecureTimeLimits", "SecureTimeLow"), &mut c));
+        assert!(!alert_worthy(&delta("HKLM\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\Config", "LastKnownGoodTime"), &mut c));
+    }
+
+    #[test]
+    fn what_a_service_runs_still_alerts_but_not_forever() {
+        let mut c = HashMap::new();
+        let d = delta("HKLM\\SYSTEM\\CurrentControlSet\\Services\\Evil", "ImagePath");
+        assert!(alert_worthy(&d, &mut c));
+        assert!(alert_worthy(&d, &mut c));
+        assert!(alert_worthy(&d, &mut c));
+        assert!(!alert_worthy(&d, &mut c), "the 4th change of the same value is churn");
+        let mut c = HashMap::new();
+        assert!(alert_worthy(&delta("HKLM\\SYSTEM\\CurrentControlSet\\Services\\NewSvc", ""), &mut c), "a new service key");
+    }
+
+    #[test]
+    fn startup_keys_always_alert() {
+        let mut c = HashMap::new();
+        for _ in 0..10 {
+            assert!(alert_worthy(&delta("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "x"), &mut c));
+        }
     }
 }

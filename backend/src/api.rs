@@ -95,11 +95,13 @@ pub fn router(st: Shared) -> Router {
         .route("/api/registry/point", post(registry_point))
         .route("/api/registry/windows-point", post(registry_windows_point))
         .route("/api/registry/restore", post(registry_restore))
+        .route("/api/registry/points/delete", post(registry_points_delete))
         .route("/api/registry/guard", post(registry_guard))
         .route("/api/registry/open", post(registry_open))
         .route("/api/portwatch", get(portwatch_view))
         .route("/api/portwatch/ack", post(portwatch_ack))
         .route("/api/portwatch/surge", post(portwatch_surge))
+        .route("/api/netwatch/allow", post(netwatch_allow))
         .route("/api/aiguard", get(aiguard_view))
         .route("/api/aiguard/mode", post(aiguard_mode))
         .route("/api/aiguard/scan-style", post(aiguard_scan_style))
@@ -873,6 +875,7 @@ async fn registry_restore(State(st): State<Shared>, Json(b): Json<IdBody>) -> Ap
     let id = b.id.clone();
     let n = blocking(move || s.registry.restore(&id)).await?.map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     st.log("access", "WARN", format!("REGISTRY_RESTORE {} ({n} keys)", b.id));
+    st.alert("registry", "low", "Restore point restored", format!("Restore point {} was put back ({n} keys).", b.id), None, &format!("rp-restore:{}", b.id), 1);
     st.registry.rescan.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(Json(json!({ "ok": true, "keys_restored": n })))
 }
@@ -935,6 +938,8 @@ struct AckBody {
 struct SurgeBody {
     port: u16,
     action: String,
+    #[serde(default)]
+    value: usize, // for "custom": alert from this many new connections per 10 s (0 = back to automatic)
 }
 
 /// The person's decision on a port surge: "allow" or "block".
@@ -943,7 +948,7 @@ async fn portwatch_surge(State(st): State<Shared>, h: HeaderMap, Json(b): Json<S
     if b.action == "block" {
         need_admin(&st)?;
     }
-    crate::portsurge::decide(b.port, &b.action).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    crate::portsurge::decide(b.port, &b.action, b.value).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     st.log("access", "WARN", format!("AUDIT user={user} action=PORTSURGE_{} port={}", b.action.to_uppercase(), b.port));
     Ok(Json(crate::portwatch::view()))
 }
@@ -1071,4 +1076,39 @@ async fn threat_remove(State(st): State<Shared>, Json(b): Json<ThreatBody>) -> A
     let s = st.clone();
     let v = blocking(move || crate::threat::remove(&s, &b.path, &b.entries, &b.tasks, &b.pids)).await?;
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct NetAllowBody {
+    ip: String,
+    on: bool,
+}
+
+/// "Allow" (on = true): this address is normal for you and is no longer marked. on = false takes it back.
+async fn netwatch_allow(State(st): State<Shared>, h: HeaderMap, Json(b): Json<NetAllowBody>) -> ApiResult {
+    let user = who(&h);
+    crate::netwatch::allow(b.ip.trim(), b.on).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    st.log("access", "WARN", format!("AUDIT user={user} action=NETWATCH_{} ip={}", if b.on { "ALLOW" } else { "UNALLOW" }, b.ip.trim()));
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct PointsDelete {
+    #[serde(default)]
+    ids: Vec<String>,
+    keep: Option<usize>, // delete everything except the newest `keep`
+}
+
+/// Delete restore points (chosen ones, or all but the newest few).
+async fn registry_points_delete(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PointsDelete>) -> ApiResult {
+    need_admin(&st)?;
+    let (s, user) = (st.clone(), who(&h));
+    let n = blocking(move || match b.keep {
+        Some(k) => s.registry.delete_all_but_newest(k.max(1)), // at least the newest one always stays
+        None => s.registry.delete_points(&b.ids),
+    })
+    .await?;
+    st.log("access", "WARN", format!("AUDIT user={user} action=REGISTRY_POINTS_DELETE count={n}"));
+    st.alert("registry", "low", "Restore points deleted", format!("{n} restore point(s) were deleted by {user}."), None, &format!("rp-delete:{}", crate::util::now_iso()), 1);
+    Ok(Json(json!({ "ok": true, "deleted": n })))
 }

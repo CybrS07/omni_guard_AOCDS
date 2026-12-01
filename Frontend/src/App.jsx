@@ -3,6 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useKeepScroll, usePoll } from './api.js'
 import { BootScreen } from './components/Loader.jsx'
 import { ToastProvider } from './components/Feedback.jsx'
+import Bell from './components/Bell.jsx'
 import Logo from './components/Logo.jsx'
 import Icon from './components/Icon.jsx'
 import AIShield from './pages/AIShield.jsx'
@@ -59,6 +60,7 @@ export default function App() {
           <div className="brand">
             <div className="brand-mark"><Logo size={46} weight={3.4} /></div>
             <div><b>Omni Guard AOCDS</b><span>AOCDS endpoint security</span></div>
+            <Bell />
           </div>
           <nav className="nav">
             {NAV.map((n) => (

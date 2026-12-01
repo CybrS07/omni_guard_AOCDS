@@ -64,21 +64,19 @@ pub async fn run(shutdown: impl Future<Output = ()> + Send + 'static) {
     crate::regtree::spawn(st.clone());
     crate::schedules::spawn(st.clone());
     crate::aiguard::spawn(st.clone());
+    crate::netwatch::init(&cfg.data_dir);
     crate::portsurge::init(st.clone());
     crate::portwatch::spawn(st.clone());
     firewall::spawn_log_watcher(st.clone());
 
     // Reading Windows firewall rules is slow; do it off the main path, then keep it fresh.
     let s = st.clone();
-    thread::Builder::new()
-        .name("firewall-refresh".into())
-        .spawn(move || loop {
+    crate::util::keep_running("firewall-refresh", move || loop {
             if let Err(e) = s.firewall.refresh() {
                 s.log("alerts", "WARN", format!("[firewall] refresh failed: {e}"));
             }
             thread::sleep(std::time::Duration::from_secs(120));
-        })
-        .expect("spawn firewall refresher");
+        });
 
     // Make the two ports invisible to other computers (Windows Firewall drops, never answers).
     firewall::hide_ports(&[cfg.port, scan_port(&cfg)], admin);
@@ -90,7 +88,7 @@ pub async fn run(shutdown: impl Future<Output = ()> + Send + 'static) {
         Err(e) => {
             eprintln!("[agent] cannot bind {addr}: {e}");
             st.log("access", "ALERT", format!("AGENT_BIND_FAILED {addr}: {e}"));
-            return;
+            std::process::exit(2); // a non-zero code tells whoever started the agent that it did not start
         }
     };
     println!("[agent] API listening on http://{addr} (localhost only)");

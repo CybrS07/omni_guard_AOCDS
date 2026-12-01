@@ -14,7 +14,8 @@ dependencies = [
     "h5py>=3.10",          # the PE malware model keeps its weights in an HDF5 file (models/pe_malware.h5)
     "pefile>=2023.2.7",    # reads a program's structure for that model (nothing is ever run)
     "psutil>=5.9",         # interface counters for the traffic-surge watcher (flowwatch.py)
-    "onnxruntime>=1.18",   # runs the deep-learning models (Sentinel, Net-Shield); without it they switch off
+    "onnxruntime>=1.18; sys_platform != 'win32'",          # runs the deep-learning models (Sentinel, Net-Shield); without it they switch off
+    "onnxruntime-directml>=1.18; sys_platform == 'win32'", # the same, and it can use any DirectX 12 graphics card (also an external one) instead of the CPU
 ]
 
 [project.optional-dependencies]

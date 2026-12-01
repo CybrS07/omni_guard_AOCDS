@@ -38,9 +38,64 @@ pub struct SystemInfo {
     /// e.g. "Hyper-V", "VMware", "KVM/QEMU", "VirtualBox"; None on bare metal.
     pub virtualization: Option<String>,
     pub accounts: Vec<String>,
+    /// Like lusrmgr.msc > Users and Groups (Windows only; empty elsewhere).
+    pub local_users: Vec<LocalUser>,
+    pub local_groups: Vec<LocalGroup>,
     pub disks: Vec<DiskDetail>,
     pub services: Vec<ServiceInfo>,
     pub collected_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LocalUser {
+    pub name: String,
+    pub full_name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub password_never_expires: bool,
+    pub password_last_set: String,
+    pub last_logon: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LocalGroup {
+    pub name: String,
+    pub description: String,
+    pub members: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawAccounts {
+    users: Vec<LocalUser>,
+    groups: Vec<LocalGroup>,
+}
+
+static ACCOUNTS: std::sync::Mutex<Option<(std::time::Instant, Vec<LocalUser>, Vec<LocalGroup>)>> = std::sync::Mutex::new(None);
+
+/// The local users and groups, as lusrmgr.msc shows them. Read with PowerShell at most every 5 minutes.
+fn local_accounts() -> (Vec<LocalUser>, Vec<LocalGroup>) {
+    if !cfg!(windows) {
+        return (vec![], vec![]);
+    }
+    let mut g = ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, u, gr)) = g.as_ref() {
+        if t.elapsed() < Duration::from_secs(300) {
+            return (u.clone(), gr.clone());
+        }
+    }
+    let script = r#"
+$d = { param($x) if ($x) { $x.ToString('s') } else { '' } }
+$u = @(Get-LocalUser | ForEach-Object { [pscustomobject]@{ Name=$_.Name; FullName=[string]$_.FullName; Description=[string]$_.Description; Enabled=[bool]$_.Enabled; PasswordNeverExpires=[bool]$_.PasswordNeverExpires; PasswordLastSet=(& $d $_.PasswordLastSet); LastLogon=(& $d $_.LastLogon) } })
+$g = @(Get-LocalGroup | ForEach-Object { $n = $_.Name; [pscustomobject]@{ Name=$n; Description=[string]$_.Description; Members=@(Get-LocalGroupMember -Group $n -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) } })
+[pscustomobject]@{ Users=$u; Groups=$g } | ConvertTo-Json -Depth 4 -Compress
+"#;
+    let parsed: Option<RawAccounts> = crate::util::powershell(script, &[], 60).and_then(|o| serde_json::from_str(o.stdout.trim()).ok());
+    let (u, gr) = parsed.map(|r| (r.users, r.groups)).unwrap_or_default();
+    *g = Some((std::time::Instant::now(), u.clone(), gr.clone()));
+    (u, gr)
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -56,14 +111,11 @@ pub struct DiskDetail {
 
 /// Start a background thread that refreshes the system information every 60 seconds.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new()
-        .name("system-info".into())
-        .spawn(move || loop {
+    crate::util::keep_running("system-info", move || loop {
             let info = collect();
             *st.system.write().unwrap_or_else(|e| e.into_inner()) = info;
             thread::sleep(Duration::from_secs(60));
-        })
-        .expect("spawn system info collector");
+        });
 }
 
 /// Gather the current facts about this machine (OS, CPU, memory, disks, accounts, services) into one record.
@@ -94,6 +146,7 @@ pub fn collect() -> SystemInfo {
         })
         .collect();
 
+    let (local_users, local_groups) = local_accounts();
     SystemInfo {
         hostname: System::host_name().unwrap_or_default(),
         os_name: System::name().unwrap_or_default(),
@@ -113,6 +166,8 @@ pub fn collect() -> SystemInfo {
         model,
         virtualization,
         accounts,
+        local_users,
+        local_groups,
         disks,
         services: services(),
         collected_at: now_iso(),

@@ -15,7 +15,8 @@
 use crate::state::AppState;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const BUCKET: Duration = Duration::from_secs(300);
@@ -52,9 +53,50 @@ pub struct IpView {
     pub first_seen: String,
     pub last_seen: String,
     pub public: bool,
+    pub allowed: bool,
 }
 
 static NET: Mutex<Option<HashMap<String, IpStat>>> = Mutex::new(None);
+
+// ---- addresses the person allowed (saved in <data_dir>/netwatch.json)
+static ALLOW: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn init(data_dir: &str) {
+    let f = PathBuf::from(data_dir).join("netwatch.json");
+    let set: HashSet<String> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    *ALLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
+    let _ = FILE.set(f);
+}
+
+fn is_allowed(ip: &str) -> bool {
+    ALLOW.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.contains(ip)).unwrap_or(false)
+}
+
+/// The person says this address is fine (`on`) or takes that back. Allowed addresses are never marked WATCH or DANGER.
+pub fn allow(ip: &str, on: bool) -> Result<(), String> {
+    if ip.parse::<std::net::IpAddr>().is_err() {
+        return Err("not an IP address".into());
+    }
+    let mut g = ALLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(HashSet::new);
+    if on { set.insert(ip.to_string()); } else { set.remove(ip); }
+    if let (Some(f), Ok(t)) = (FILE.get(), serde_json::to_string_pretty(set)) {
+        let _ = std::fs::write(f, t);
+    }
+    Ok(())
+}
+
+/// Programs people run every day that open many short connections to the same few addresses (browsers, chat, sync, music).
+const EVERYDAY: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "iexplore", "teams", "ms-teams", "discord", "slack", "zoom", "spotify", "steam", "onedrive", "dropbox", "code", "thunderbird", "outlook"];
+
+fn everyday(procs: &[String]) -> bool {
+    !procs.is_empty() && procs.iter().all(|p| {
+        let n = p.to_lowercase();
+        let n = n.trim_end_matches(".exe");
+        EVERYDAY.contains(&n)
+    })
+}
 
 impl IpStat {
     /// Moves a remote address's five-minute counting window forward when its time is up, saving the old count into its history.
@@ -88,7 +130,10 @@ pub fn judge(s: &IpStat, others: &[u32]) -> (&'static str, Vec<String>) {
     if !s.public {
         return ("normal", reasons);
     }
+    // A browser or chat app talking out to one address many times is normal behaviour; only an extreme burst, a port scan or a backdoor port counts.
+    let calm_app = !s.inbound && everyday(&s.procs) && s.cur < 300;
     match s.usual() {
+        _ if calm_app => {}
         Some(u) if s.cur >= 15 && s.cur as f64 >= 4.0 * u.max(1.0) => {
             reasons.push(format!("{} new connections in 5 minutes, usually about {:.0}", s.cur, u));
             big |= s.cur >= 60;
@@ -102,7 +147,7 @@ pub fn judge(s: &IpStat, others: &[u32]) -> (&'static str, Vec<String>) {
     if s.ports.len() >= 12 {
         reasons.push(format!("touched {} different ports (port-scan pattern)", s.ports.len()));
     }
-    if others.len() >= 5 && s.cur >= 10 {
+    if !calm_app && others.len() >= 5 && s.cur >= 10 {
         let n = others.len() as f64;
         let mean = others.iter().map(|&x| x as f64).sum::<f64>() / n;
         let sd = (others.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt();
@@ -174,7 +219,7 @@ pub fn observe(st: &AppState, conns: &[Seen]) {
     for (ip, s) in map.iter() {
         let others: Vec<u32> = counts.iter().filter(|(k, _)| k != ip).map(|(_, c)| *c).collect();
         let (level, reasons) = judge(s, &others);
-        if level == "danger" {
+        if level == "danger" && !is_allowed(ip) {
             st.alert(
                 "network",
                 "high",
@@ -198,6 +243,8 @@ pub fn snapshot() -> Vec<IpView> {
         .map(|(ip, s)| {
             let others: Vec<u32> = counts.iter().filter(|(k, _)| *k != ip).map(|(_, c)| *c).collect();
             let (level, reasons) = judge(s, &others);
+            let allowed = is_allowed(ip);
+            let (level, reasons) = if allowed { ("normal", vec![]) } else { (level, reasons) };
             IpView {
                 ip: ip.clone(),
                 direction: if s.inbound { "in".into() } else { "out".into() },
@@ -211,6 +258,7 @@ pub fn snapshot() -> Vec<IpView> {
                 first_seen: s.first_ts.clone(),
                 last_seen: s.last_ts.clone(),
                 public: s.public,
+                allowed,
             }
         })
         .collect();
@@ -222,4 +270,33 @@ pub fn snapshot() -> Vec<IpView> {
     v.sort_by(|a, b| rank(&a.level).cmp(&rank(&b.level)).then(b.now_5m.cmp(&a.now_5m)).then(b.total.cmp(&a.total)));
     v.truncate(60);
     v
+}
+
+#[cfg(test)]
+mod everyday_tests {
+    use super::*;
+
+    #[test]
+    fn browser_talking_to_one_address_is_normal() {
+        let s = IpStat { public: true, cur: 48, procs: vec!["chrome.exe".into()], ..Default::default() };
+        assert_eq!(judge(&s, &[1, 1, 2, 1, 3, 1]).0, "normal");
+    }
+
+    #[test]
+    fn unknown_program_with_the_same_burst_is_still_flagged() {
+        let s = IpStat { public: true, cur: 48, procs: vec!["x.exe".into()], ..Default::default() };
+        assert_eq!(judge(&s, &[1, 1, 2, 1, 3, 1]).0, "danger");
+    }
+
+    #[test]
+    fn browser_on_a_backdoor_port_is_still_danger() {
+        let s = IpStat { public: true, cur: 5, procs: vec!["chrome.exe".into()], backdoor_port: Some(4444), ..Default::default() };
+        assert_eq!(judge(&s, &[]).0, "danger");
+    }
+
+    #[test]
+    fn tailscale_range_is_not_public() {
+        assert!(crate::util::is_local_ip("100.107.166.67"));
+        assert!(!crate::util::is_local_ip("100.128.0.1"));
+    }
 }

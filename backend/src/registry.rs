@@ -1575,6 +1575,28 @@ impl Store {
         v
     }
 
+    /// Delete restore points the person chose (only ids that exist, so no path can be smuggled in). Returns how many were deleted.
+    pub fn delete_points(&self, ids: &[String]) -> usize {
+        let _g = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pts = self.points.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<String> = pts.iter().filter(|p| ids.contains(&p.id)).map(|p| p.id.clone()).collect();
+        for id in &gone {
+            let _ = std::fs::remove_dir_all(self.dir.join("points").join(id));
+        }
+        pts.retain(|p| !gone.contains(&p.id));
+        gone.len()
+    }
+
+    /// Delete every restore point except the newest `keep`.
+    pub fn delete_all_but_newest(&self, keep: usize) -> usize {
+        let old: Vec<String> = {
+            let pts = self.points.lock().unwrap_or_else(|e| e.into_inner());
+            let n = pts.len().saturating_sub(keep);
+            pts.iter().take(n).map(|p| p.id.clone()).collect() // the list is oldest first
+        };
+        self.delete_points(&old)
+    }
+
     /// The loop calls this every tick; it takes a point when the interval has passed.
     pub fn auto_point_due(&self) -> bool {
         if !self.initialized() {
@@ -2015,7 +2037,7 @@ impl Store {
 
 /// Start the background thread that runs the registry guard.
 pub fn spawn(st: Arc<AppState>) {
-    thread::Builder::new().name("registry".into()).spawn(move || guard_loop(st)).expect("spawn registry guard");
+    crate::util::keep_running("registry", move || guard_loop(st.clone()));
 }
 
 /// The guard's endless loop: once a second it checks whether to scan and whether to take a restore point.
@@ -2043,5 +2065,26 @@ fn guard_loop(st: Arc<AppState>) {
                 Err(e) => st.log("access", "WARN", format!("REGISTRY_RESTORE_POINT failed: {e}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod delete_point_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_points_removes_only_the_chosen_ones() {
+        let dir = std::env::temp_dir().join(format!("omni-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Store::with_backend(dir.clone(), Arc::new(Offline));
+        for id in ["2025-01", "2025-02", "2025-03"] {
+            std::fs::create_dir_all(dir.join("registry").join("points").join(id)).unwrap();
+            st.points.lock().unwrap().push(Point { id: id.into(), ..Default::default() });
+        }
+        assert_eq!(st.delete_points(&["2025-01".into(), "../evil".into()]), 1);
+        assert_eq!(st.delete_all_but_newest(1), 1);
+        let left: Vec<String> = st.points().into_iter().map(|p| p.id).collect();
+        assert_eq!(left, vec!["2025-03".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

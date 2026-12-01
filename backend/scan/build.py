@@ -12,6 +12,7 @@ installed app needs no extra download or install:
     4. PyInstaller packs the service, YARA, GitPython, the model and the rules
 """
 import hashlib
+import os
 import sys
 import urllib.request
 import zipfile
@@ -189,16 +190,15 @@ def freeze(git_folder: Path | None) -> None:
     print("scan service frozen ->", HERE / "dist" / "soc-scan")
     exe = HERE / "dist" / "soc-scan" / ("soc-scan.exe" if sys.platform == "win32" else "soc-scan")
     import subprocess
-    r = subprocess.run([str(exe), "--ssl-check"], capture_output=True, text=True, timeout=120)
+    # the exe asks for administrator rights in its manifest; RunAsInvoker lets this build (not elevated) run the check anyway
+    r = subprocess.run([str(exe), "--ssl-check"], capture_output=True, text=True, timeout=120, env={**os.environ, "__COMPAT_LAYER": "RunAsInvoker", "SOC_NO_ELEVATE": "1"})
     if r.returncode != 0:
         sys.exit("[build] the frozen scan service cannot load OpenSSL:\n" + r.stdout + r.stderr)
     print("[build]", r.stdout.strip())
 
 
 if __name__ == "__main__":
-    import admin
-
-    admin.require_admin()
+    os.environ["SOC_NO_ELEVATE"] = "1"  # building needs no administrator rights; asking Windows here would open a second window and end this build
     train_model()
     check_rules()
     check_models()

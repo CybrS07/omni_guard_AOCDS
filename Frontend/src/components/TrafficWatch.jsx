@@ -1,7 +1,9 @@
-import { usePoll } from '../api.js'
+import { api, usePoll } from '../api.js'
+import Button from './Button.jsx'
 import BlockIp from './BlockIp.jsx'
 import ExportBar from './ExportBar.jsx'
 import Icon from './Icon.jsx'
+import IpWhere from './IpWhere.jsx'
 import { Bars } from './Loader.jsx'
 import { timeAgo } from '../format.js'
 
@@ -13,7 +15,8 @@ const LABEL = { danger: 'DANGER', watch: 'watch', normal: 'normal' }
  * and marks one DANGER when it is far louder than usual, scans ports, or uses a backdoor port.
  */
 export default function TrafficWatch({ onBlocked }) {
-  const { data, error } = usePoll('/netwatch', 4000)
+  const { data, error, reload } = usePoll('/netwatch', 4000)
+  const allow = async (ip, on) => { try { await api('/netwatch/allow', { method: 'POST', body: { ip, on } }); reload() } catch { /* shown on the next refresh */ } }
   const items = data?.items || []
   const flagged = items.filter((i) => i.level !== 'normal')
   const rows = items.slice(0, 25)
@@ -49,7 +52,7 @@ export default function TrafficWatch({ onBlocked }) {
                     <span className={`pill flat ${TONE[i.level]}`}>{LABEL[i.level]}</span>
                     {i.reasons.map((r) => <div key={r} className="hint">{r}</div>)}
                   </td>
-                  <td>{i.public && i.level !== 'normal' && <BlockIp ip={i.ip} onDone={onBlocked} />}</td>
+                  <td className="nw">{i.public && i.level !== 'normal' && <div style={{ display: 'grid', gap: 6 }}><IpWhere ip={i.ip} /><div className="toolbar"><Button size="sm" onClick={() => allow(i.ip, true)}>Allow</Button><BlockIp ip={i.ip} onDone={onBlocked} /></div></div>}{i.allowed && <Button size="sm" onClick={() => allow(i.ip, false)}>Allowed - undo</Button>}</td>
                 </tr>
               ))}
               {rows.length === 0 && <tr><td colSpan="7" className="empty">No connections seen yet.</td></tr>}

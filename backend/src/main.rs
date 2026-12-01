@@ -22,6 +22,7 @@ mod netwatch;
 mod ports;
 mod registry;
 mod appupdates;
+mod regbase;
 mod regtree;
 mod regwatch;
 mod schedules;
@@ -77,7 +78,7 @@ fn main() {
     }
 
     // Console mode (development, or running elevated by hand).
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(16).enable_all().build().expect("tokio runtime");
     rt.block_on(agent::run(async {
         let _ = tokio::signal::ctrl_c().await;
         println!("[agent] shutting down");

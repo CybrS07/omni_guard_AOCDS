@@ -64,7 +64,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
     ))?;
 
-    let rt = tokio::runtime::Runtime::new()?;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(16).enable_all().build()?;
     rt.block_on(crate::agent::run(async move { stop.notified().await }));
 
     handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;

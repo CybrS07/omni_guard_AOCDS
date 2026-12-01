@@ -29,6 +29,10 @@ step('2/5 building the dashboard', 'npm', ['--prefix', 'frontend', 'install'])
 step('2/5 building the dashboard', 'npm', ['run', 'build:ui'])
 step('3/5 building the Rust agent (release)', 'cargo', ['build', '--release'], path.join(root, 'backend'))
 step('4/5 building the scan service (trains the script model, checks YARA rules, bundles git)', 'npm', ['run', 'build:scan'])
+if (!fs.existsSync(path.join(root, 'backend', 'scan', 'dist', 'soc-scan'))) {
+  console.error('\n[build] FAILED at: 4/5: the scan service was not built (backend/scan/dist/soc-scan is missing). Read the lines above step 4.')
+  process.exit(1)
+}
 step('5/5 making the installer', 'npm', ['--prefix', 'desktop', 'run', 'dist'])
 
 const out = path.join(root, 'dist-desktop')
